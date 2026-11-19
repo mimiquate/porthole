@@ -1,0 +1,222 @@
+defmodule Porthole.RailwayTest do
+  @moduledoc """
+  `mix porthole.railway.up` / `railway.down` against a fake `railway` that
+  answers from canned responses and records its calls. These cover the
+  checks that must stop before anything is created or deleted, and what the
+  sidecar is given. The full flow needs a real project; it was verified by
+  hand on Railway.
+  """
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+
+  alias Mix.Tasks.Porthole.Railway.Up
+
+  @cookie "secret-cookie-value"
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "porthole-railway-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    railway = Path.join(dir, "railway")
+
+    # $FAKE_DIR/<a>-<b>-<c> holds the answer to `railway <a> <b> <c> ...`,
+    # falling back to <a>-<b> (e.g. variable-list-shop, then service-list).
+    File.write!(railway, ~S"""
+    #!/bin/sh
+    echo "$*" >> "$FAKE_DIR/calls"
+    for answer in "$FAKE_DIR/$1-$2-$3" "$FAKE_DIR/$1-$2-$4" "$FAKE_DIR/$1-$2"; do
+      [ -f "$answer" ] && { cat "$answer"; [ -f "$answer.status" ] && exit "$(cat "$answer.status")"; exit 0; }
+    done
+    echo "unexpected: railway $*" >&2
+    exit 2
+    """)
+
+    File.chmod!(railway, 0o755)
+    System.put_env(%{"PORTHOLE_RAILWAY" => railway, "FAKE_DIR" => dir})
+    Mix.shell(Mix.Shell.Process)
+
+    on_exit(fn ->
+      System.delete_env("PORTHOLE_RAILWAY")
+      System.delete_env("FAKE_DIR")
+      Mix.shell(Mix.Shell.IO)
+      File.rm_rf!(dir)
+    end)
+
+    answer = fn command, output -> File.write!(Path.join(dir, command), output) end
+
+    answer.(
+      "service-list",
+      ~s([{"name":"shop","replicas":{"running":2},"latestDeployment":{"status":"SUCCESS"}}])
+    )
+
+    answer.("variable-list-shop", ~s({"RAILWAY_PRIVATE_DOMAIN":"shop.railway.internal"}))
+
+    %{answer: answer, dir: dir, calls: fn -> File.read!(Path.join(dir, "calls")) end}
+  end
+
+  defp release(answer, vars) do
+    answer.("ssh---service-shop", Enum.map_join(vars, "\n", fn {k, v} -> "#{k}=#{v}" end))
+  end
+
+  defp with_sidecar(answer, variables) do
+    answer.(
+      "service-list",
+      ~s([{"name":"shop","replicas":{"running":2}},{"name":"shop-porthole","replicas":{"running":1}}])
+    )
+
+    answer.("variable-list-shop-porthole", JSON.encode!(variables))
+  end
+
+  test "refuses an app that does not run with long names, before creating anything",
+       %{answer: answer, calls: calls} do
+    release(answer, RELEASE_COOKIE: @cookie, RELEASE_DISTRIBUTION: "sname")
+
+    error = assert_raise Mix.Error, fn -> Up.run(["shop"]) end
+    assert error.message =~ "does not run with long names"
+    assert error.message =~ "RELEASE_NODE"
+    refute error.message =~ @cookie
+    refute calls.() =~ "add"
+    refute calls.() =~ "variable set"
+  end
+
+  test "never reads a cookie the sidecar can reference", %{answer: answer, calls: calls} do
+    answer.("variable-list-shop", ~s({"RELEASE_COOKIE":"#{@cookie}"}))
+    release(answer, RELEASE_DISTRIBUTION: "sname")
+
+    assert_raise Mix.Error, ~r/long names/, fn -> Up.run(["shop"]) end
+    # The inspection script runs without the cookie.
+    assert calls.() =~ "nocookie"
+  end
+
+  test "explains a missing SSH key", %{answer: answer} do
+    answer.("ssh---service-shop", ~s({"status":"no_ssh_key"}))
+    File.write!(Path.join(System.get_env("FAKE_DIR"), "ssh---service-shop.status"), "10")
+
+    assert_raise Mix.Error, ~r/railway ssh keys add/, fn -> Up.run(["shop"]) end
+  end
+
+  test "never deploys over a service that is not a sidecar", %{answer: answer, calls: calls} do
+    release(answer, RELEASE_COOKIE: @cookie, RELEASE_DISTRIBUTION: "name")
+    with_sidecar(answer, %{"PORT" => "8080"})
+
+    error = assert_raise Mix.Error, fn -> Up.run(["shop"]) end
+    assert error.message =~ "not a Porthole sidecar"
+    refute calls.() =~ "variable set"
+    refute calls.() =~ "add"
+  end
+
+  test "neither up nor down touch a sidecar they did not start (a permanent one)",
+       %{answer: answer, calls: calls} do
+    release(answer, RELEASE_COOKIE: @cookie, RELEASE_DISTRIBUTION: "name")
+    with_sidecar(answer, %{"PORTHOLE_TOKENS" => "team:abc"})
+
+    assert_raise Mix.Error, ~r/not started by mix porthole.railway.up/, fn ->
+      Mix.Tasks.Porthole.Railway.Down.run(["shop", "--yes"])
+    end
+
+    assert_raise Mix.Error, ~r/not started by this command/, fn -> Up.run(["shop"]) end
+
+    refute calls.() =~ "delete"
+    refute calls.() =~ "variable set"
+    refute calls.() =~ "add"
+  end
+
+  test "down never deletes a service that is not a sidecar", %{answer: answer, calls: calls} do
+    with_sidecar(answer, %{"PORT" => "8080"})
+
+    assert_raise Mix.Error, ~r/refusing/, fn ->
+      Mix.Tasks.Porthole.Railway.Down.run(["shop", "--yes"])
+    end
+
+    refute calls.() =~ "delete"
+  end
+
+  test "down deletes a sidecar started by up, once its name is typed",
+       %{answer: answer, calls: calls} do
+    with_sidecar(answer, %{"PORTHOLE_TRIAL" => "true", "PORTHOLE_TOKENS" => "me:abc"})
+    answer.("service-delete", "Deleted")
+
+    # Pressing Enter, or any other answer, cancels.
+    send(self(), {:mix_shell_input, :prompt, "\n"})
+    capture_io(fn -> Mix.Tasks.Porthole.Railway.Down.run(["shop"]) end)
+    refute calls.() =~ "service delete"
+
+    send(self(), {:mix_shell_input, :prompt, "shop-porthole\n"})
+    capture_io(fn -> Mix.Tasks.Porthole.Railway.Down.run(["shop"]) end)
+    assert calls.() =~ "service delete --service shop-porthole --yes"
+  end
+
+  test "an unknown service, or one with nothing running, is a clear error", %{answer: answer} do
+    assert_raise Mix.Error, ~r/could not find the service nope.*railway link/s, fn ->
+      Up.run(["nope"])
+    end
+
+    answer.("service-list", ~s([{"name":"shop","replicas":{"running":0}}]))
+    assert_raise Mix.Error, ~r/no running replica/, fn -> Up.run(["shop"]) end
+  end
+
+  describe "the sidecar's variables" do
+    @release %{cookie: nil, distribution: "name", node: "shop@fd12::1", inet6: true, dns: nil}
+
+    test "reference the app's cookie when it is a variable, and hold no secret" do
+      vars =
+        Up.sidecar_variables("shop", @release, "shop.railway.internal", true, "me", "tok", [])
+
+      assert vars["RELEASE_COOKIE"] == "${{shop.RELEASE_COOKIE}}"
+      assert vars["PORTHOLE_TOKENS"] == "me:" <> Porthole.Auth.hash("tok")
+      refute Enum.any?(Map.values(vars), &(&1 =~ "tok" and not (&1 =~ "me:")))
+      assert vars["DNS_CLUSTER_QUERY"] == "shop.railway.internal"
+      assert vars["PORTHOLE_TRIAL"] == "true"
+    end
+
+    test "leave a cookie read from the release out (it is set from stdin)" do
+      release = %{@release | cookie: @cookie}
+      vars = Up.sidecar_variables("shop", release, "shop.railway.internal", false, "me", "t", [])
+
+      refute Map.has_key?(vars, "RELEASE_COOKIE")
+      refute Enum.any?(Map.values(vars), &(&1 =~ @cookie))
+    end
+
+    test "use the app's address family" do
+      assert Up.sidecar_variables("shop", @release, "d", true, "me", "t", [])["ERL_AFLAGS"] =~
+               "inet6_tcp"
+
+      ipv4 = %{@release | inet6: false}
+      assert Up.sidecar_variables("shop", ipv4, "d", true, "me", "t", [])["ERL_AFLAGS"] == ""
+    end
+
+    test "turn tracing on only with --trace, and shapes only with --trace-shapes" do
+      vars = &Up.sidecar_variables("shop", @release, "d", true, "me", "t", &1)
+
+      assert vars.([])["PORTHOLE_TRACE"] == "false"
+      assert vars.(trace: true)["PORTHOLE_TRACE"] == "true"
+      assert vars.(trace: true)["PORTHOLE_TRACE_SHAPES"] == "false"
+      assert vars.(trace_shapes: true)["PORTHOLE_TRACE"] == "true"
+      assert vars.(trace_shapes: true)["PORTHOLE_TRACE_SHAPES"] == "true"
+    end
+  end
+
+  test "waits for the deployment after the change, not an earlier one", %{answer: answer} do
+    answer.(
+      "service-list",
+      ~s([{"name":"shop-porthole","latestDeployment":{"id":"old","status":"SUCCESS"}}])
+    )
+
+    # The earlier deployment's SUCCESS is not taken for the new one's.
+    assert Porthole.Railway.await_deployment("shop-porthole", "old", 1) == "TIMEOUT"
+    assert Porthole.Railway.await_deployment("shop-porthole", nil, 1) == "SUCCESS"
+
+    answer.(
+      "service-list",
+      ~s([{"name":"shop-porthole","latestDeployment":{"id":"new","status":"FAILED"}}])
+    )
+
+    assert Porthole.Railway.await_deployment("shop-porthole", "old", 1) == "FAILED"
+  end
+
+  test "tells sidecars it started from permanent ones and other services" do
+    assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TRIAL" => "true"}) == :trial
+    assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TOKENS" => "a:b"}) == :sidecar
+    assert Porthole.Railway.sidecar_kind(%{"PORT" => "8080"}) == :other
+  end
+end
