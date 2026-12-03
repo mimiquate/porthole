@@ -18,11 +18,12 @@ There are two ways. Neither adds a dependency to your app.
 
 > **Status:** new. Verified on Railway (November 2026) with a test release
 > and two replicas, in an environment with IPv4 and IPv6 private networking:
-> both commands with the cookie referenced from the app's variable,
-> redeploys of the app, and Claude Code querying both replicas through the
-> tunnel. A cookie read from the running release, apps distributed over
-> IPv4, a production app, and replicas in several regions (Railway's Pro
-> plan) are untested. Please open an issue if a step fails.
+> both commands, with the cookie referenced from the app's variable and
+> with one generated at build time (read from the running release), apps
+> distributed over IPv6 and over IPv4, redeploys of the app, and Claude Code
+> querying both replicas through the tunnel. Not yet used with a production
+> app, and replicas in several regions (Railway's Pro plan) are untested.
+> Please open an issue if a step fails.
 
 ## What your app needs
 
