@@ -214,6 +214,43 @@ defmodule Porthole.RailwayTest do
     assert Porthole.Railway.await_deployment("shop-porthole", "old", 1) == "FAILED"
   end
 
+  test "--build uploads only the files git tracks, as they are in the working tree" do
+    root = Path.join(System.tmp_dir!(), "porthole-checkout-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "sidecar"))
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    git = &System.cmd("git", ["-C", root | &1], stderr_to_stdout: true)
+    git.(["init", "-q"])
+    File.write!(Path.join(root, "sidecar/Dockerfile"), "FROM scratch\n")
+    File.write!(Path.join(root, "mix.exs"), "committed")
+    git.(["add", "."])
+    git.(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"])
+
+    # A change not yet committed travels; an untracked file never does.
+    File.write!(Path.join(root, "mix.exs"), "changed")
+    File.mkdir_p!(Path.join(root, "config"))
+    File.write!(Path.join(root, "config/config.exs"), "local tokens")
+
+    copied =
+      Porthole.Railway.with_tracked_files(root, fn dir ->
+        {Path.wildcard(Path.join(dir, "**"), match_dot: true)
+         |> Enum.map(&Path.relative_to(&1, dir)), File.read!(Path.join(dir, "mix.exs"))}
+      end)
+
+    assert {files, "changed"} = copied
+    assert "sidecar/Dockerfile" in files
+    refute Enum.any?(files, &String.starts_with?(&1, "config"))
+  end
+
+  test "--build and --image exclude each other, and --build needs a checkout" do
+    assert_raise Mix.Error, ~r/either --image or --build/, fn ->
+      Up.build_root(build: true, image: "mine:1")
+    end
+
+    assert Up.build_root([]) == nil
+    assert File.exists?(Path.join(Up.build_root(build: true), "sidecar/Dockerfile"))
+  end
+
   test "tells sidecars it started from permanent ones and other services" do
     assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TRIAL" => "true"}) == :trial
     assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TOKENS" => "a:b"}) == :sidecar

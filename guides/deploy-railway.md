@@ -18,11 +18,11 @@ There are two ways. Neither adds a dependency to your app.
 
 > **Status:** new. Verified on Railway (November 2026) with a test release
 > and two replicas, in an environment with IPv4 and IPv6 private networking:
-> both commands, with the cookie referenced from the app's variable and with
-> it read from the running release, redeploys of the app, and Claude Code
-> querying both replicas through the tunnel. Apps distributed over IPv4, a
-> production app, and replicas in several regions (Railway's Pro plan) are
-> untested. Please open an issue if a step fails.
+> both commands with the cookie referenced from the app's variable,
+> redeploys of the app, and Claude Code querying both replicas through the
+> tunnel. A cookie read from the running release, apps distributed over
+> IPv4, a production app, and replicas in several regions (Railway's Pro
+> plan) are untested. Please open an issue if a step fails.
 
 ## What your app needs
 
@@ -98,6 +98,11 @@ stays the same across deploys. When you are done:
 $ mix porthole.railway.down my-app
 $ claude mcp remove my-app-porthole
 ```
+
+Run from a checkout of this repository, `--build` builds the sidecar from
+source instead of deploying the published image (to try local changes). Only
+the files git tracks are uploaded, as they are in your working tree:
+untracked ones never leave your machine.
 
 `--trace` lets the agent trace (see [tracing](team-setup.md#tracing)), and
 `--trace-shapes` also lets it record shapes, which show map keys (see

@@ -42,6 +42,11 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
       (default: your user name).
     * `--image IMAGE` - the sidecar image, when the service is created
       (default: the published `ghcr.io/mimiquate/porthole-sidecar:latest`).
+    * `--build` - build the sidecar from source instead of deploying the
+      published image (e.g. to try local changes); run it from a checkout of
+      Porthole. Only the files git tracks are uploaded, as they are in your
+      working tree: untracked ones (such as a local config/) never leave
+      your machine.
     * `--trace` - let the agent trace (`Porthole.Trace`): who sends to a
       process, where time goes, why processes exit. Off by default.
     * `--trace-shapes` - also let traces record shapes (implies `--trace`).
@@ -59,6 +64,7 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
     name: :string,
     client: :string,
     image: :string,
+    build: :boolean,
     trace: :boolean,
     trace_shapes: :boolean
   ]
@@ -71,7 +77,7 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
 
       _ ->
         Mix.raise(
-          "usage: mix porthole.railway.up APP [--name NAME] [--client ID] [--image IMAGE] [--trace] [--trace-shapes]"
+          "usage: mix porthole.railway.up APP [--name NAME] [--client ID] [--image IMAGE | --build] [--trace] [--trace-shapes]"
         )
     end
   end
@@ -82,6 +88,8 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
     shell = Mix.shell()
     name_option = if opts[:name], do: " --name #{sidecar}", else: ""
 
+    # Checks --image/--build before anything is created.
+    root = build_root(opts)
     app = Railway.app(app_name)
     fixed_cookie? = Map.has_key?(app.variables, "RELEASE_COOKIE")
 
@@ -107,37 +115,39 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
     end
 
     token = Porthole.Auth.generate()
-    variables = sidecar_variables(app_name, release, dns, fixed_cookie?, client, token, opts)
+
+    variables =
+      sidecar_variables(app_name, release, dns, fixed_cookie?, client, token, opts)
+      |> then(
+        &if root, do: Map.put(&1, "RAILWAY_DOCKERFILE_PATH", "sidecar/Dockerfile"), else: &1
+      )
 
     shell.info("Deploying #{sidecar} (observing #{dns})...")
 
+    image = if root, do: nil, else: opts[:image] || Trial.default_image()
+
     # The deployment to wait for is the one after the last change: the latest
     # deployment before it is remembered, so its status is not mistaken for
-    # the new one's. A cookie read from the release is set from stdin once
-    # the service exists, then deployed.
+    # the new one's. A service created from an image deploys at once; a cookie
+    # read from the release is set from stdin once the service exists, then
+    # deployed with an upload (--build) or a redeploy.
     previous =
-      case {status, fixed_cookie?} do
-        {:missing, true} ->
-          Railway.create(sidecar, opts[:image] || Trial.default_image(), variables)
-          nil
-
-        {:missing, false} ->
-          Railway.create(sidecar, opts[:image] || Trial.default_image(), variables)
-          first = Railway.await_first_deployment(sidecar)
-          Railway.set_secret(sidecar, "RELEASE_COOKIE", release.cookie)
-          Railway.redeploy(sidecar)
-          first
-
-        {:trial, _} ->
-          previous = Railway.latest_deployment(sidecar)
-          Railway.set_variables(sidecar, variables)
-
-          unless fixed_cookie?,
-            do: Railway.set_secret(sidecar, "RELEASE_COOKIE", release.cookie)
-
-          Railway.redeploy(sidecar)
-          previous
+      if status == :missing do
+        Railway.create(sidecar, image, variables)
+        if image && !fixed_cookie?, do: Railway.await_first_deployment(sidecar)
+      else
+        previous = Railway.latest_deployment(sidecar)
+        Railway.set_variables(sidecar, variables)
+        previous
       end
+
+    if not fixed_cookie?, do: Railway.set_secret(sidecar, "RELEASE_COOKIE", release.cookie)
+
+    cond do
+      root -> Railway.upload(sidecar, root)
+      status == :trial or not fixed_cookie? -> Railway.redeploy(sidecar)
+      true -> :ok
+    end
 
     case Railway.await_deployment(sidecar, previous) do
       "SUCCESS" ->
@@ -182,6 +192,28 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
       when it is built and changes on every deploy. Run this command again after
       deploying #{app_name}, or set RELEASE_COOKIE as a variable of #{app_name}.
       """)
+    end
+  end
+
+  @doc false
+  # The checkout to build the sidecar from with --build, or nil for an image.
+  @spec build_root(keyword()) :: Path.t() | nil
+  def build_root(opts) do
+    cond do
+      opts[:build] && opts[:image] ->
+        Mix.raise("pass either --image or --build, not both")
+
+      opts[:build] ->
+        root = Path.expand("../../..", __DIR__)
+
+        unless File.exists?(Path.join(root, "sidecar/Dockerfile")) do
+          Mix.raise("--build builds the sidecar from source: run it from a checkout of Porthole")
+        end
+
+        root
+
+      true ->
+        nil
     end
   end
 

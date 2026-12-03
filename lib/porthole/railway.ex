@@ -125,12 +125,59 @@ defmodule Porthole.Railway do
     end
   end
 
-  @doc "Creates the sidecar service from `image` with `variables` (none of them secret)."
-  @spec create(String.t(), String.t(), %{String.t() => String.t()}) :: :ok
+  @doc """
+  Creates the sidecar service with `variables` (none of them secret): from
+  `image`, which deploys it, or, with `nil`, empty, for `upload/2` to deploy.
+  """
+  @spec create(String.t(), String.t() | nil, %{String.t() => String.t()}) :: :ok
   def create(sidecar, image, variables) do
     vars = Enum.flat_map(variables, fn {key, value} -> ["--variables", "#{key}=#{value}"] end)
+    image = if image, do: ["--image", image], else: []
 
-    quiet!(["add", "--service", sidecar, "--image", image | vars], "could not create #{sidecar}")
+    quiet!(["add", "--service", sidecar | image ++ vars], "could not create #{sidecar}")
+  end
+
+  @doc """
+  Uploads a copy of the Porthole checkout at `root` for Railway to build and
+  deploy as `service` (the service's `RAILWAY_DOCKERFILE_PATH` names the
+  sidecar's Dockerfile).
+  """
+  @spec upload(String.t(), Path.t()) :: :ok
+  def upload(service, root) do
+    with_tracked_files(root, fn dir ->
+      quiet!(
+        ["up", dir, "--path-as-root", "--service", service, "--detach"],
+        "could not upload the sidecar's source to #{service}"
+      )
+    end)
+  end
+
+  @doc false
+  # Copies the files git tracks in `root`, as they are in the working tree,
+  # to a temporary folder, and runs `fun` with it. Never the untracked ones:
+  # `railway up` uploads a whole folder, and an untracked file can hold local
+  # tokens (config/, for one).
+  @spec with_tracked_files(Path.t(), (Path.t() -> result)) :: result when result: term()
+  def with_tracked_files(root, fun) do
+    files =
+      case System.cmd("git", ["-C", root, "ls-files", "-z"], stderr_to_stdout: true) do
+        {output, 0} -> String.split(output, <<0>>, trim: true)
+        _ -> Mix.raise("--build needs a git checkout of Porthole: #{root} is not one")
+      end
+
+    dir = Path.join(System.tmp_dir!(), "porthole-railway-#{System.unique_integer([:positive])}")
+
+    try do
+      for file <- files, File.regular?(Path.join(root, file)) do
+        target = Path.join(dir, file)
+        File.mkdir_p!(Path.dirname(target))
+        File.cp!(Path.join(root, file), target)
+      end
+
+      fun.(dir)
+    after
+      File.rm_rf(dir)
+    end
   end
 
   @doc "Sets variables (none of them secret) without redeploying."
@@ -197,7 +244,7 @@ defmodule Porthole.Railway do
   deployment's status from being taken for the new one's.
   """
   @spec await_deployment(String.t(), String.t() | nil, non_neg_integer()) :: String.t()
-  def await_deployment(service, previous, attempts \\ 150) do
+  def await_deployment(service, previous, attempts \\ 450) do
     deployment = deployment(service)
 
     cond do
