@@ -72,6 +72,7 @@ defmodule Porthole.MixProject do
         "guides/team-setup.md",
         "guides/deploy-fly.md",
         "guides/deploy-kubernetes.md",
+        "guides/deploy-railway.md",
         "SECURITY.md": [title: "Security"],
         "CHANGELOG.md": [title: "Changelog"],
         "evals/README.md": [title: "Evals", filename: "evals"],

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Railway
+
+`mix porthole.railway.up my-app` and `mix porthole.railway.down my-app` try
+the sidecar on an app running on Railway, as `fly.up` and `k8s.up` do on
+Fly.io and Kubernetes: the sidecar is a service in the app's project, found
+over Railway's private network and reached through an SSH tunnel. When the
+app's cookie is a `RELEASE_COOKIE` variable, the sidecar references it
+(`${{my-app.RELEASE_COOKIE}}`) and the cookie is never read; otherwise it is
+read from the running release over `railway ssh`. See
+[Deploying the sidecar on Railway](guides/deploy-railway.md).
+
+The sidecar now names itself with an address of the family its distribution
+uses (`ERL_AFLAGS`): hosts with both, such as Railway's, list IPv6 first,
+which broke sidecars for apps distributed over IPv4.
+
 ## 0.2.0 - 2026-11-20
 
 ### Tracing

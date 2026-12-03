@@ -31,16 +31,17 @@ whose nodes are clustered with long names works.
 $ mix archive.install hex porthole   # once; remove it with: mix archive.uninstall porthole
 $ mix porthole.fly.up my-app                     # on Fly.io
 $ mix porthole.k8s.up my-app --namespace prod    # or on Kubernetes (my-app is the Deployment)
+$ mix porthole.railway.up my-app                 # or on Railway (my-app is the service)
 ```
 
 `up` reads your app's settings, deploys the sidecar, checks that it sees
 your nodes, and prints the two commands left: the tunnel, and the one that
-connects your agent. `mix porthole.fly.down my-app` (or `k8s.down`) removes
-everything. Details: [Fly.io](guides/deploy-fly.md),
-[Kubernetes](guides/deploy-kubernetes.md).
+connects your agent. `mix porthole.fly.down my-app` (or `k8s.down`, `railway.down`)
+removes everything. Details: [Fly.io](guides/deploy-fly.md),
+[Kubernetes](guides/deploy-kubernetes.md), [Railway](guides/deploy-railway.md).
 
 The archive provides the commands that need no project (`fly.up`/`down`,
-`k8s.up`/`down`, `gen.token`); the ones that run queries locally
+`k8s.up`/`down`, `railway.up`/`down`, `gen.token`); the ones that run queries locally
 (`query`, `mcp`, `doctor`, `server`) run inside a project that depends on
 Porthole. `up` and `down` use a Unix shell: on Windows, run them under WSL.
 Archives are installed per Elixir version (asdf and mise keep one Mix home
@@ -125,6 +126,8 @@ WHERE links_count = 0 AND monitors_count = 0 AND monitored_by_count = 0
   remove it with `mix porthole.fly.down my-app`, or set it up to stay.
 - [Deploying the sidecar on Kubernetes](guides/deploy-kubernetes.md): the
   same, with `mix porthole.k8s.up my-app` / `k8s.down`, or a manifest.
+- [Deploying the sidecar on Railway](guides/deploy-railway.md): the same,
+  with `mix porthole.railway.up my-app` / `railway.down`, or by hand.
 - [Setting up your team](guides/team-setup.md): development and production
   setup, agent instructions, policy, audit, and the trust boundary.
 - [Evals](evals/README.md): reproducible runs of an agent with Porthole

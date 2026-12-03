@@ -340,6 +340,12 @@ has the manifest, and `mix porthole.k8s.up my-app` / `mix porthole.k8s.down
 my-app` to try it on a production Deployment first (verified on kind; not
 yet on a managed cluster).
 
+**Railway.** [Deploying the sidecar on Railway](deploy-railway.md) adds the
+sidecar as a service of your app's project, referencing your app's
+`RELEASE_COOKIE` variable, and `mix porthole.railway.up my-app` /
+`mix porthole.railway.down my-app` try it first (verified with a test app;
+not yet with a production one).
+
 **Without the packaged sidecar**, any project that depends on `porthole`,
 `exqlite`, `plug` and `bandit` can run the same server with
 `mix porthole.server --connect my_app@10.0.1.12 --all-nodes --bind 0.0.0.0`
