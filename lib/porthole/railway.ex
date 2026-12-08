@@ -249,7 +249,7 @@ defmodule Porthole.Railway do
 
     cond do
       deployment["id"] not in [nil, previous] and
-          deployment["status"] in ["SUCCESS", "FAILED", "CRASHED", "REMOVED"] ->
+          deployment["status"] in ["SUCCESS", "FAILED", "CRASHED", "REMOVED", "SKIPPED"] ->
         deployment["status"]
 
       attempts <= 1 ->
@@ -333,9 +333,11 @@ defmodule Porthole.Railway do
     end
   end
 
+  @doc false
   # The service's variables, values included: they may hold the cookie, so
   # they are never shown.
-  defp variables(service) do
+  @spec variables(String.t()) :: %{String.t() => String.t()}
+  def variables(service) do
     case railway(["variable", "list", "--service", service, "--json"]) do
       {output, 0} -> JSON.decode!(output)
       _ -> Mix.raise("could not read the variables of #{service}")

@@ -117,7 +117,9 @@ deleted by them, even if its name matches. Use `--name` with both commands
 to pick another name.
 
 Running `up` again updates the same sidecar and issues a new token (the
-previous one stops working).
+previous one stops working). It keeps the sidecar's source: a sidecar built
+with `--build` needs `--build` again, and one created from an image keeps
+that image. Run `down` first to switch.
 
 ## Set it up to stay
 

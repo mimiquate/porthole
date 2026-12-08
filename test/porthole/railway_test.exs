@@ -251,6 +251,70 @@ defmodule Porthole.RailwayTest do
     assert File.exists?(Path.join(Up.build_root(build: true), "sidecar/Dockerfile"))
   end
 
+  describe "deploy steps" do
+    # The deployment to wait for is the one after every change: either the
+    # first one, when nothing comes after it, or a later one, compared with
+    # the deployment remembered (or awaited) before the change.
+    test "for a new sidecar" do
+      assert Up.deploy_steps(:missing, true, false) == [:create]
+
+      assert Up.deploy_steps(:missing, false, false) ==
+               [:create, :await_first, :set_cookie, :redeploy]
+
+      # Created empty: the upload is its first deployment.
+      assert Up.deploy_steps(:missing, true, true) == [:create, :upload]
+      assert Up.deploy_steps(:missing, false, true) == [:create, :set_cookie, :upload]
+    end
+
+    test "for an existing sidecar" do
+      assert Up.deploy_steps(:trial, true, false) ==
+               [:remember_latest, :set_variables, :redeploy]
+
+      assert Up.deploy_steps(:trial, false, false) ==
+               [:remember_latest, :set_variables, :set_cookie, :redeploy]
+
+      assert Up.deploy_steps(:trial, true, true) == [:remember_latest, :set_variables, :upload]
+
+      assert Up.deploy_steps(:trial, false, true) ==
+               [:remember_latest, :set_variables, :set_cookie, :upload]
+    end
+
+    test "never set the cookie before the service exists, nor deploy before it is set" do
+      for status <- [:missing, :trial], fixed? <- [true, false], build? <- [true, false] do
+        steps = Up.deploy_steps(status, fixed?, build?)
+        position = &Enum.find_index(steps, fn step -> step == &1 end)
+
+        if :set_cookie in steps do
+          assert position.(:set_cookie) > (position.(:create) || position.(:set_variables))
+          assert position.(:set_cookie) < (position.(:upload) || position.(:redeploy))
+        end
+      end
+    end
+  end
+
+  test "refuses to redeploy a sidecar built from source without --build",
+       %{answer: answer, calls: calls} do
+    release(answer, RELEASE_COOKIE: @cookie, RELEASE_DISTRIBUTION: "name")
+
+    with_sidecar(answer, %{
+      "PORTHOLE_TRIAL" => "true",
+      "RAILWAY_DOCKERFILE_PATH" => "sidecar/Dockerfile"
+    })
+
+    assert_raise Mix.Error, ~r/built from source.*--build/s, fn -> Up.run(["shop"]) end
+    refute calls.() =~ "variable set"
+    refute calls.() =~ "redeploy"
+  end
+
+  test "a deployment Railway skipped is finished", %{answer: answer} do
+    answer.(
+      "service-list",
+      ~s([{"name":"shop-porthole","latestDeployment":{"id":"new","status":"SKIPPED"}}])
+    )
+
+    assert Porthole.Railway.await_deployment("shop-porthole", "old", 1) == "SKIPPED"
+  end
+
   test "tells sidecars it started from permanent ones and other services" do
     assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TRIAL" => "true"}) == :trial
     assert Porthole.Railway.sidecar_kind(%{"PORTHOLE_TOKENS" => "a:b"}) == :sidecar
