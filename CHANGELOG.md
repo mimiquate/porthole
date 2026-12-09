@@ -17,6 +17,13 @@ The sidecar now names itself with an address of the family its distribution
 uses (`ERL_AFLAGS`): hosts with both, such as Railway's, list IPv6 first,
 which broke sidecars for apps distributed over IPv4.
 
+`up` (all platforms) now reads the settings of a release that runs as
+another user, such as `nobody` in what `mix phx.gen.release --docker`
+generates, when the remote shell is a root without `CAP_SYS_PTRACE` (Docker
+drops it by default; found on Railway): it reads them as the release's own
+user, with `setpriv` or `su`. When it still cannot, it says so, instead of
+"no running Elixir release found here".
+
 ## 0.2.0 - 2026-11-20
 
 ### Tracing

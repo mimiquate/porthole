@@ -5,22 +5,43 @@ defmodule Porthole.Trial do
   # observes, and the safeguards around trial sidecars. The platform modules
   # (Porthole.Fly, Porthole.Kube) only drive their command-line tools.
 
-  # Runs on an app machine or pod (fly ssh console, kubectl exec): prints the
-  # settings of the running release from its own environment, so it works
-  # whether the cookie is a fixed secret or was generated at build time.
-  # Remote consoles and rpc calls (RELEASE_COMMAND=remote/rpc) are skipped.
-  # With the argument `nocookie`, the cookie is left out (on Kubernetes, when
-  # the sidecar can reference the app's own Secret instead).
+  # Runs on an app machine or pod (fly ssh console, kubectl exec, railway
+  # ssh): prints the settings of the running release from its own
+  # environment, so it works whether the cookie is a fixed secret or was
+  # generated at build time. Remote consoles and rpc calls
+  # (RELEASE_COMMAND=remote/rpc) are skipped. With the argument `nocookie`,
+  # the cookie is left out (when the sidecar can reference the app's own
+  # Secret or variable instead).
+  #
+  # Reading another user's environment needs CAP_SYS_PTRACE, which root in a
+  # container often lacks (Docker drops it by default), while releases often
+  # run as another user (`nobody`, in what mix phx.gen.release --docker
+  # generates). The environment is then read as the release's own user, with
+  # setpriv or su, which only need CAP_SETUID and CAP_SETGID. Redirections
+  # come after 2>/dev/null, so that a failed open is silent too.
   @inspect_script ~S"""
   keys='RELEASE_DISTRIBUTION|RELEASE_NODE|ERL_AFLAGS|DNS_CLUSTER_QUERY'
   [ "$1" = nocookie ] || keys="RELEASE_COOKIE|$keys"
+  read_env() {
+    tr '\0' '\n' 2>/dev/null < "$1/environ" && return
+    reader="tr '\0' '\n' < $1/environ"
+    command -v setpriv >/dev/null 2>&1 &&
+      setpriv --reuid="$(stat -c %u "$1")" --regid="$(stat -c %g "$1")" --clear-groups \
+        sh -c "$reader" 2>/dev/null && return
+    command -v su >/dev/null 2>&1 &&
+      su -s /bin/sh -c "$reader" "$(stat -c %U "$1")" 2>/dev/null
+  }
   for p in /proc/[0-9]*; do
-    case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *beam.smp*) ;; *) continue ;; esac
-    env="$(tr '\0' '\n' < "$p/environ" 2>/dev/null)" || continue
+    case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in *beam.smp*) ;; *) continue ;; esac
+    env="$(read_env "$p")" || { unreadable="$p"; continue; }
     case "$(printf '%s\n' "$env" | sed -n 's/^RELEASE_COMMAND=//p')" in start|start_iex|daemon|daemon_iex) ;; *) continue ;; esac
     printf '%s\n' "$env" | grep -E "^($keys)="
     exit 0
   done
+  if [ -n "$unreadable" ]; then
+    echo "found an Elixir release (process ${unreadable#/proc/}, user $(stat -c %U "$unreadable")) but could not read its environment, even as its user" >&2
+    exit 4
+  fi
   echo "no running Elixir release found here" >&2
   exit 3
   """

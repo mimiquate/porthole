@@ -200,6 +200,11 @@ name.
 
 ## Railway notes
 
+- **Apps that run as another user** (`nobody`, as `mix phx.gen.release
+  --docker` sets up) work: on hosts where `railway ssh` gives a root that
+  cannot read other users' processes, `up` reads the release's settings as
+  its own user.
+
 - **Replicas:** set them in the service's settings (Scale), in one region.
   Multi-region replicas need Railway's Pro plan; deploys asking for them on
   other plans fail without an error message.
