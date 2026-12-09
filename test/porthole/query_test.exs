@@ -219,6 +219,19 @@ defmodule Porthole.QueryTest do
     assert result.window_ms == 50
   end
 
+  test "a window no _delta column uses is skipped, with a note" do
+    {time, result} =
+      :timer.tc(fn -> Porthole.query!("SELECT process_count FROM system", window_ms: 2_000) end)
+
+    assert time < 1_000_000
+    assert result.window_ms == nil
+    assert Enum.any?(result.notes, &(&1 =~ "window_ms was not used"))
+    refute result.truncated
+
+    # A query that may select _delta columns (through *) still waits.
+    assert Porthole.query!("SELECT * FROM system", window_ms: 50).window_ms == 50
+  end
+
   test "rows that did not exist at the start of the window get NULL deltas" do
     parent = self()
 

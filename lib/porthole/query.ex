@@ -112,10 +112,23 @@ defmodule Porthole.Query do
     # are created empty.
     listed = if sql =~ ~r/\bsqlite_(master|schema)\b/i, do: Table.all() -- tables, else: []
 
+    # A window only adds _delta columns (and runs a trace): a query that
+    # selects none of them, not even through *, runs on one snapshot instead
+    # of waiting for nothing.
+    {window, info} =
+      if window && trace == nil && not (sql =~ ~r/_delta\b/i or sql =~ "*"),
+        do:
+          {nil,
+           [
+             "window_ms was not used: the query selects no _delta column, so it ran " <>
+               "on one snapshot, without waiting"
+           ]},
+        else: {window, []}
+
     # Invalid SQL and writes fail before any node is touched.
     with :ok <- check_trace_tables(tables, trace),
          :ok <- validate(sql, tables ++ listed, window) do
-      load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace})
+      load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace, info})
     end
   end
 
@@ -228,7 +241,7 @@ defmodule Porthole.Query do
     end
   end
 
-  defp load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace}) do
+  defp load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace, info}) do
     {:ok, conn} = Sqlite3.open(":memory:")
     :ok = Sqlite3.execute(conn, "PRAGMA hard_heap_limit = #{sqlite_heap_limit()}")
 
@@ -242,6 +255,7 @@ defmodule Porthole.Query do
 
         notes =
           List.flatten([
+            info,
             if(more?, do: "only the first #{policy.max_result_rows} rows are returned", else: []),
             if(over_bytes?,
               do:
@@ -266,7 +280,8 @@ defmodule Porthole.Query do
 
         # Notes that only inform (a trace found nothing to trace on a node)
         # do not make the result truncated.
-        informative = Enum.count(cuts, &match?({_name, _node, {:note, :info, _}}, &1))
+        informative =
+          length(info) + Enum.count(cuts, &match?({_name, _node, {:note, :info, _}}, &1))
 
         {:ok,
          %Result{
