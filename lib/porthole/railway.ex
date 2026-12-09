@@ -15,19 +15,18 @@ defmodule Porthole.Railway do
 
   @ssh_host "ssh.railway.com"
 
-  @type app :: %{
-          name: String.t(),
-          replicas: pos_integer(),
-          variables: %{String.t() => String.t()}
-        }
+  # Deployment statuses after which nothing more happens on its own.
+  @finished ~w(SUCCESS FAILED CRASHED REMOVED SKIPPED)
+
+  @type variables :: %{String.t() => String.t()}
+  @type app :: %{name: String.t(), replicas: pos_integer(), variables: variables()}
+  @type sidecar_status :: :missing | :trial | :sidecar | :other
 
   @doc "The `railway` executable: `PORTHOLE_RAILWAY`, or `railway` on the PATH."
   @spec executable() :: String.t()
   def executable do
     path = System.get_env("PORTHOLE_RAILWAY") || System.find_executable("railway")
-
-    path ||
-      raise Mix.Error, message: "railway is not installed (https://docs.railway.com/cli)"
+    path || Mix.raise("railway is not installed (https://docs.railway.com/cli)")
   end
 
   @doc """
@@ -36,41 +35,34 @@ defmodule Porthole.Railway do
   """
   @spec app(String.t()) :: app()
   def app(name) do
-    service =
-      Enum.find(services(), &(&1["name"] == name)) ||
+    case find_service(name) do
+      nil ->
         Mix.raise("""
         could not find the service #{name} in the Railway project linked to this
         folder: run `railway link` here, or run this command from your app's folder
         """)
 
-    replicas = get_in(service, ["replicas", "running"]) || 0
+      %{"replicas" => %{"running" => replicas}} when replicas > 0 ->
+        %{name: name, replicas: replicas, variables: variables(name)}
 
-    if replicas == 0 do
-      Mix.raise("#{name} has no running replica to observe")
+      _not_running ->
+        Mix.raise("#{name} has no running replica to observe")
     end
-
-    %{name: name, replicas: replicas, variables: variables(name)}
   end
 
   @doc """
   Reads the running release's distribution settings over `railway ssh`,
-  including its cookie unless `include_cookie` is false.
+  including its cookie unless `include_cookie?` is false.
   """
   @spec release(String.t(), boolean()) :: Trial.release()
-  def release(app, include_cookie) do
+  def release(app, include_cookie?) do
     # stdout holds the cookie: it is parsed, never shown. stderr goes to the
     # terminal, except for `railway ssh`'s own errors, explained below.
-    args = ["ssh", "--service", app, Trial.inspect_command(include_cookie)]
-
-    case System.cmd(executable(), args) do
+    case railway(["ssh", "--service", app, Trial.inspect_command(include_cookie?)]) do
       {output, 0} ->
-        release = Trial.parse_release(output)
-
-        if include_cookie && !release.cookie do
-          Mix.raise("could not read #{app}'s cookie")
-        end
-
-        release
+        output
+        |> Trial.parse_release()
+        |> check_cookie!(app, include_cookie?)
 
       {output, status} ->
         Mix.raise("""
@@ -79,6 +71,9 @@ defmodule Porthole.Railway do
         """)
     end
   end
+
+  defp check_cookie!(%{cookie: nil}, app, true), do: Mix.raise("could not read #{app}'s cookie")
+  defp check_cookie!(release, _app, _include_cookie?), do: release
 
   # `railway ssh` reports a missing key as JSON on stdout.
   defp ssh_hint(output) do
@@ -101,40 +96,48 @@ defmodule Porthole.Railway do
       which `up` and `down` must not touch;
     * `:other` - any other service.
   """
-  @spec sidecar_status(String.t()) :: :missing | :trial | :sidecar | :other
+  @spec sidecar_status(String.t()) :: sidecar_status()
   def sidecar_status(name) do
-    if Enum.any?(services(), &(&1["name"] == name)) do
-      sidecar_kind(variables(name))
-    else
-      :missing
+    if find_service(name), do: sidecar_kind(variables(name)), else: :missing
+  end
+
+  @doc false
+  @spec sidecar_kind(variables()) :: :trial | :sidecar | :other
+  def sidecar_kind(variables) do
+    cond do
+      Map.has_key?(variables, Trial.trial_marker()) -> :trial
+      Map.has_key?(variables, "PORTHOLE_TOKENS") -> :sidecar
+      Map.has_key?(variables, "PORTHOLE_PORT") -> :sidecar
+      true -> :other
     end
   end
 
   @doc false
-  @spec sidecar_kind(%{String.t() => String.t()}) :: :trial | :sidecar | :other
-  def sidecar_kind(variables) do
-    cond do
-      variables[Trial.trial_marker()] ->
-        :trial
-
-      Map.has_key?(variables, "PORTHOLE_TOKENS") or Map.has_key?(variables, "PORTHOLE_PORT") ->
-        :sidecar
-
-      true ->
-        :other
-    end
+  # The service's variables, values included: they may hold the cookie, so
+  # they are never shown.
+  @spec variables(String.t()) :: variables()
+  def variables(service) do
+    json!(
+      ["variable", "list", "--service", service, "--json"],
+      "could not read the variables of #{service}"
+    )
   end
 
   @doc """
   Creates the sidecar service with `variables` (none of them secret): from
   `image`, which deploys it, or, with `nil`, empty, for `upload/2` to deploy.
   """
-  @spec create(String.t(), String.t() | nil, %{String.t() => String.t()}) :: :ok
+  @spec create(String.t(), String.t() | nil, variables()) :: :ok
   def create(sidecar, image, variables) do
-    vars = Enum.flat_map(variables, fn {key, value} -> ["--variables", "#{key}=#{value}"] end)
-    image = if image, do: ["--image", image], else: []
+    image_args = if image, do: ["--image", image], else: []
 
-    quiet!(["add", "--service", sidecar | image ++ vars], "could not create #{sidecar}")
+    variable_args =
+      Enum.flat_map(variables, fn {key, value} -> ["--variables", "#{key}=#{value}"] end)
+
+    quiet!(
+      ["add", "--service", sidecar] ++ image_args ++ variable_args,
+      "could not create #{sidecar}"
+    )
   end
 
   @doc """
@@ -162,12 +165,13 @@ defmodule Porthole.Railway do
     files =
       case System.cmd("git", ["-C", root, "ls-files", "-z"], stderr_to_stdout: true) do
         {output, 0} -> String.split(output, <<0>>, trim: true)
-        _ -> Mix.raise("--build needs a git checkout of Porthole: #{root} is not one")
+        _error -> Mix.raise("--build needs a git checkout of Porthole: #{root} is not one")
       end
 
     dir = Path.join(System.tmp_dir!(), "porthole-railway-#{System.unique_integer([:positive])}")
 
     try do
+      # Deleted files and submodules (directories) are skipped.
       for file <- files, File.regular?(Path.join(root, file)) do
         target = Path.join(dir, file)
         File.mkdir_p!(Path.dirname(target))
@@ -181,7 +185,7 @@ defmodule Porthole.Railway do
   end
 
   @doc "Sets variables (none of them secret) without redeploying."
-  @spec set_variables(String.t(), %{String.t() => String.t()}) :: :ok
+  @spec set_variables(String.t(), variables()) :: :ok
   def set_variables(service, variables) do
     pairs = Enum.map(variables, fn {key, value} -> "#{key}=#{value}" end)
 
@@ -196,11 +200,10 @@ defmodule Porthole.Railway do
   def set_secret(service, key, value) do
     args = ["variable", "set", key, "--stdin", "--service", service, "--skip-deploys"]
 
-    if Trial.run_with_input(executable(), args, value) != 0 do
-      Mix.raise("could not set #{key} on #{service}")
+    case Trial.run_with_input(executable(), args, value) do
+      0 -> :ok
+      _status -> Mix.raise("could not set #{key} on #{service}")
     end
-
-    :ok
   end
 
   @doc "Redeploys the service, to pick up changed variables."
@@ -216,13 +219,13 @@ defmodule Porthole.Railway do
 
   @doc "The id of the service's latest deployment, or nil if it has none yet."
   @spec latest_deployment(String.t()) :: String.t() | nil
-  def latest_deployment(service), do: get_in(deployment(service), ["id"])
+  def latest_deployment(service), do: deployment(service)["id"]
 
   @doc """
   Waits until the service has a deployment (any status), and returns its id:
   a service just created starts deploying on its own.
   """
-  @spec await_first_deployment(String.t(), non_neg_integer()) :: String.t()
+  @spec await_first_deployment(String.t(), pos_integer()) :: String.t()
   def await_first_deployment(service, attempts \\ 60) do
     case latest_deployment(service) do
       nil when attempts > 1 ->
@@ -243,29 +246,26 @@ defmodule Porthole.Railway do
   `"FAILED"`, ...), or `"TIMEOUT"`. Comparing ids keeps an earlier
   deployment's status from being taken for the new one's.
   """
-  @spec await_deployment(String.t(), String.t() | nil, non_neg_integer()) :: String.t()
+  @spec await_deployment(String.t(), String.t() | nil, pos_integer()) :: String.t()
   def await_deployment(service, previous, attempts \\ 450) do
-    deployment = deployment(service)
+    case deployment(service) do
+      %{"id" => id, "status" => status} when id != previous and status in @finished ->
+        status
 
-    cond do
-      deployment["id"] not in [nil, previous] and
-          deployment["status"] in ["SUCCESS", "FAILED", "CRASHED", "REMOVED", "SKIPPED"] ->
-        deployment["status"]
-
-      attempts <= 1 ->
-        "TIMEOUT"
-
-      true ->
+      _not_yet when attempts > 1 ->
         Process.sleep(2_000)
         await_deployment(service, previous, attempts - 1)
+
+      _not_yet ->
+        "TIMEOUT"
     end
   end
 
   defp deployment(service) do
-    services()
-    |> Enum.find(%{}, &(&1["name"] == service))
-    |> Map.get("latestDeployment")
-    |> Kernel.||(%{})
+    case find_service(service) do
+      %{"latestDeployment" => %{} = deployment} -> deployment
+      _none -> %{}
+    end
   end
 
   @doc """
@@ -274,11 +274,11 @@ defmodule Porthole.Railway do
   """
   @spec ssh_user(String.t()) :: String.t()
   def ssh_user(service) do
-    {output, status} = railway(["ssh", "config", "--service", service, "--dry-run"])
-
-    case Regex.run(~r/^\s*User\s+(\S+)/m, output) do
-      [_, user] when status == 0 -> user
-      _ -> Mix.raise("could not find how to reach #{service} over SSH")
+    with {output, 0} <- railway(["ssh", "config", "--service", service, "--dry-run"]),
+         [_line, user] <- Regex.run(~r/^\s*User\s+(\S+)/m, output) do
+      user
+    else
+      _error -> Mix.raise("could not find how to reach #{service} over SSH")
     end
   end
 
@@ -302,12 +302,27 @@ defmodule Porthole.Railway do
       ["-L", "#{port}:127.0.0.1:4040", "#{user}@#{@ssh_host}"]
   end
 
-  @doc "Runs `railway` with output streamed to the terminal; raises on failure."
-  @spec run!([String.t()], String.t()) :: :ok
-  def run!(args, error) do
+  defp find_service(name), do: Enum.find(services(), &(&1["name"] == name))
+
+  defp services do
+    json!(["service", "list", "--json"], """
+    could not list the services of the Railway project linked to this folder:
+    run `railway login`, and `railway link` here
+    """)
+  end
+
+  defp json!(args, error) do
+    case railway(args) do
+      {output, 0} -> JSON.decode!(output)
+      _error -> Mix.raise(error)
+    end
+  end
+
+  # Output streamed to the terminal.
+  defp run!(args, error) do
     case System.cmd(executable(), args, into: IO.stream(), stderr_to_stdout: true) do
-      {_, 0} -> :ok
-      {_, status} -> Mix.raise("#{error} (railway exited with #{status})")
+      {_output, 0} -> :ok
+      {_output, status} -> Mix.raise("#{error} (railway exited with #{status})")
     end
   end
 
@@ -317,30 +332,6 @@ defmodule Porthole.Railway do
     case System.cmd(executable(), args, stderr_to_stdout: true) do
       {_output, 0} -> :ok
       {output, status} -> Mix.raise("#{error} (railway exited with #{status}):\n#{output}")
-    end
-  end
-
-  defp services do
-    case railway(["service", "list", "--json"]) do
-      {output, 0} ->
-        JSON.decode!(output)
-
-      _ ->
-        Mix.raise("""
-        could not list the services of the Railway project linked to this folder:
-        run `railway login`, and `railway link` here
-        """)
-    end
-  end
-
-  @doc false
-  # The service's variables, values included: they may hold the cookie, so
-  # they are never shown.
-  @spec variables(String.t()) :: %{String.t() => String.t()}
-  def variables(service) do
-    case railway(["variable", "list", "--service", service, "--json"]) do
-      {output, 0} -> JSON.decode!(output)
-      _ -> Mix.raise("could not read the variables of #{service}")
     end
   end
 

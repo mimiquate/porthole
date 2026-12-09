@@ -84,103 +84,107 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
 
   defp up(app_name, opts) do
     sidecar = opts[:name] || "#{app_name}-porthole"
-    client = opts[:client] || System.get_env("USER") || "me"
-    shell = Mix.shell()
-    name_option = if opts[:name], do: " --name #{sidecar}", else: ""
-
     # Checks --image/--build before anything is created.
     root = build_root(opts)
+
     app = Railway.app(app_name)
     fixed_cookie? = Map.has_key?(app.variables, "RELEASE_COOKIE")
 
-    shell.info("Reading #{app_name}'s distribution settings from its running release...")
+    Mix.shell().info("Reading #{app_name}'s distribution settings from its running release...")
     release = Railway.release(app_name, not fixed_cookie?)
     check_release!(app_name, release)
     dns = release.dns || app.variables["RAILWAY_PRIVATE_DOMAIN"] || "#{app_name}.railway.internal"
 
     status = Railway.sidecar_status(sidecar)
-
-    case status do
-      :sidecar ->
-        Mix.raise("""
-        #{sidecar} is a Porthole sidecar that was not started by this command (a
-        permanent one, for instance). It is left alone: pick another --name.
-        """)
-
-      :other ->
-        Mix.raise("#{sidecar} already exists and is not a Porthole sidecar; pick another --name")
-
-      _missing_or_trial ->
-        :ok
-    end
-
+    check_status!(sidecar, status)
     if status == :trial, do: check_source!(sidecar, root, opts)
 
     token = Porthole.Auth.generate()
 
-    variables =
-      sidecar_variables(app_name, release, dns, fixed_cookie?, client, token, opts)
-      |> then(
-        &if root, do: Map.put(&1, "RAILWAY_DOCKERFILE_PATH", "sidecar/Dockerfile"), else: &1
-      )
+    settings = %{
+      app: app_name,
+      release: release,
+      dns: dns,
+      fixed_cookie?: fixed_cookie?,
+      client: opts[:client] || System.get_env("USER") || "me",
+      token: token,
+      build?: root != nil
+    }
 
-    shell.info("Deploying #{sidecar} (observing #{dns})...")
+    Mix.shell().info("Deploying #{sidecar} (observing #{dns})...")
 
-    image = if root, do: nil, else: opts[:image] || Trial.default_image()
-    steps = deploy_steps(status, fixed_cookie?, root != nil)
+    deploy!(sidecar, deploy_steps(status, fixed_cookie?, root != nil), %{
+      variables: sidecar_variables(settings, opts),
+      image: if(root, do: nil, else: opts[:image] || Trial.default_image()),
+      root: root,
+      cookie: release.cookie
+    })
 
-    previous =
-      Enum.reduce(steps, nil, fn
-        :create, previous ->
-          Railway.create(sidecar, image, variables)
-          previous
+    Mix.shell().info("Checking what #{sidecar} observes...")
+    user = Railway.ssh_user(sidecar)
+    observed = Railway.with_tunnel(user, &Trial.observed_nodes(&1, token, app.replicas))
+    report(Trial.report(observed, sidecar, app_name, app.replicas), sidecar)
 
-        :await_first, _previous ->
-          Railway.await_first_deployment(sidecar)
+    print_next_steps(sidecar, app_name, user, token, opts)
+    unless fixed_cookie?, do: print_cookie_note(app_name)
+  end
 
-        :remember_latest, _previous ->
-          Railway.latest_deployment(sidecar)
+  defp check_status!(sidecar, :sidecar) do
+    Mix.raise("""
+    #{sidecar} is a Porthole sidecar that was not started by this command (a
+    permanent one, for instance). It is left alone: pick another --name.
+    """)
+  end
 
-        :set_variables, previous ->
-          Railway.set_variables(sidecar, variables)
-          previous
+  defp check_status!(sidecar, :other),
+    do: Mix.raise("#{sidecar} already exists and is not a Porthole sidecar; pick another --name")
 
-        :set_cookie, previous ->
-          Railway.set_secret(sidecar, "RELEASE_COOKIE", release.cookie)
-          previous
+  defp check_status!(_sidecar, _missing_or_trial), do: :ok
 
-        :upload, previous ->
-          Railway.upload(sidecar, root)
-          previous
-
-        :redeploy, previous ->
-          Railway.redeploy(sidecar)
-          previous
-      end)
+  # Runs the deploy steps, then waits for the deployment after them: steps
+  # that note a deployment (:remember_latest, :await_first) pass on its id.
+  defp deploy!(sidecar, steps, deploy) do
+    previous = Enum.reduce(steps, nil, &run_step(&1, &2, sidecar, deploy))
 
     case Railway.await_deployment(sidecar, previous) do
       "SUCCESS" ->
         :ok
 
-      other ->
+      status ->
         Mix.raise(
-          "#{sidecar} did not deploy (#{other}); check its logs: railway logs --service #{sidecar}"
+          "#{sidecar} did not deploy (#{status}); check its logs: railway logs --service #{sidecar}"
         )
     end
+  end
 
-    shell.info("Checking what #{sidecar} observes...")
-    user = Railway.ssh_user(sidecar)
-    observed = Railway.with_tunnel(user, &Trial.observed_nodes(&1, token, app.replicas))
+  defp run_step(:remember_latest, _previous, sidecar, _deploy),
+    do: Railway.latest_deployment(sidecar)
 
-    case Trial.report(observed, sidecar, app_name, app.replicas) do
-      {:ok, message} ->
-        shell.info("\n" <> message <> "\n")
+  defp run_step(:await_first, _previous, sidecar, _deploy),
+    do: Railway.await_first_deployment(sidecar)
 
-      {:error, message} ->
-        shell.error("\n#{message}\nCheck its logs with: railway logs --service #{sidecar}\n")
+  defp run_step(step, previous, sidecar, deploy) do
+    case step do
+      :create -> Railway.create(sidecar, deploy.image, deploy.variables)
+      :set_variables -> Railway.set_variables(sidecar, deploy.variables)
+      :set_cookie -> Railway.set_secret(sidecar, "RELEASE_COOKIE", deploy.cookie)
+      :upload -> Railway.upload(sidecar, deploy.root)
+      :redeploy -> Railway.redeploy(sidecar)
     end
 
-    shell.info("""
+    previous
+  end
+
+  defp report({:ok, message}, _sidecar), do: Mix.shell().info("\n" <> message <> "\n")
+
+  defp report({:error, message}, sidecar),
+    do:
+      Mix.shell().error("\n#{message}\nCheck its logs with: railway logs --service #{sidecar}\n")
+
+  defp print_next_steps(sidecar, app, user, token, opts) do
+    name_option = if opts[:name], do: " --name #{sidecar}", else: ""
+
+    Mix.shell().info("""
     Open the tunnel, and keep it running while the agent works (it uses your
     SSH key registered with Railway):
 
@@ -192,16 +196,16 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
 
     Remove everything when you are done (the app is not touched):
 
-        mix porthole.railway.down #{app_name}#{name_option}
+        mix porthole.railway.down #{app}#{name_option}
     """)
+  end
 
-    unless fixed_cookie? do
-      shell.info("""
-      Note: #{app_name} has no RELEASE_COOKIE variable, so its cookie is generated
-      when it is built and changes on every deploy. Run this command again after
-      deploying #{app_name}, or set RELEASE_COOKIE as a variable of #{app_name}.
-      """)
-    end
+  defp print_cookie_note(app) do
+    Mix.shell().info("""
+    Note: #{app} has no RELEASE_COOKIE variable, so its cookie is generated
+    when it is built and changes on every deploy. Run this command again after
+    deploying #{app}, or set RELEASE_COOKIE as a variable of #{app}.
+    """)
   end
 
   @doc false
@@ -278,19 +282,19 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
     end
   end
 
-  defp check_release!(app, release) do
-    if release.distribution != "name" do
-      Mix.raise("""
-      #{app} does not run with long names (RELEASE_DISTRIBUTION=name), so the
-      sidecar cannot join it. Set, in its rel/env.sh.eex:
+  defp check_release!(_app, %{distribution: "name"}), do: :ok
 
-          export RELEASE_DISTRIBUTION=name
-          export RELEASE_NODE="#{app}@$(hostname -i | awk '{print $1}')"
-          export ERL_AFLAGS="-proto_dist inet6_tcp"
+  defp check_release!(app, _release) do
+    Mix.raise("""
+    #{app} does not run with long names (RELEASE_DISTRIBUTION=name), so the
+    sidecar cannot join it. Set, in its rel/env.sh.eex:
 
-      (the first address is IPv6 on Railway's private network), and redeploy it.
-      """)
-    end
+        export RELEASE_DISTRIBUTION=name
+        export RELEASE_NODE="#{app}@$(hostname -i | awk '{print $1}')"
+        export ERL_AFLAGS="-proto_dist inet6_tcp"
+
+    (the first address is IPv6 on Railway's private network), and redeploy it.
+    """)
   end
 
   @doc false
@@ -298,31 +302,23 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
   # secret (the token as its hash; the cookie as a reference to the app's
   # variable). Every one is set each time, so running `up` again with other
   # options replaces the previous values.
-  @spec sidecar_variables(
-          String.t(),
-          Trial.release(),
-          String.t(),
-          boolean(),
-          String.t(),
-          String.t(),
-          keyword()
-        ) :: %{String.t() => String.t()}
-  def sidecar_variables(app, release, dns, fixed_cookie?, client, token, opts) do
+  @spec sidecar_variables(map(), keyword()) :: %{String.t() => String.t()}
+  def sidecar_variables(settings, opts) do
     trace? = opts[:trace] || opts[:trace_shapes] || false
 
     %{
-      "PORTHOLE_TOKENS" => "#{client}:#{Porthole.Auth.hash(token)}",
-      "DNS_CLUSTER_QUERY" => dns,
+      "PORTHOLE_TOKENS" => "#{settings.client}:#{Porthole.Auth.hash(settings.token)}",
+      "DNS_CLUSTER_QUERY" => settings.dns,
       Trial.trial_marker() => "true",
       # Distribution over the same address family as the app's nodes.
-      "ERL_AFLAGS" => if(release.inet6, do: "-proto_dist inet6_tcp", else: ""),
+      "ERL_AFLAGS" => if(settings.release.inet6, do: "-proto_dist inet6_tcp", else: ""),
       "PORTHOLE_TRACE" => to_string(trace?),
       "PORTHOLE_TRACE_SHAPES" => to_string(opts[:trace_shapes] || false)
     }
-    |> then(fn vars ->
-      if fixed_cookie?,
-        do: Map.put(vars, "RELEASE_COOKIE", "${{#{app}.RELEASE_COOKIE}}"),
-        else: vars
-    end)
+    |> put_if(settings.fixed_cookie?, "RELEASE_COOKIE", "${{#{settings.app}.RELEASE_COOKIE}}")
+    |> put_if(settings.build?, "RAILWAY_DOCKERFILE_PATH", "sidecar/Dockerfile")
   end
+
+  defp put_if(map, true, key, value), do: Map.put(map, key, value)
+  defp put_if(map, false, _key, _value), do: map
 end

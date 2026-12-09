@@ -157,10 +157,21 @@ defmodule Porthole.RailwayTest do
 
   describe "the sidecar's variables" do
     @release %{cookie: nil, distribution: "name", node: "shop@fd12::1", inet6: true, dns: nil}
+    @settings %{
+      app: "shop",
+      release: @release,
+      dns: "shop.railway.internal",
+      fixed_cookie?: true,
+      client: "me",
+      token: "tok",
+      build?: false
+    }
+
+    defp vars(changes \\ %{}, opts \\ []),
+      do: Up.sidecar_variables(Map.merge(@settings, changes), opts)
 
     test "reference the app's cookie when it is a variable, and hold no secret" do
-      vars =
-        Up.sidecar_variables("shop", @release, "shop.railway.internal", true, "me", "tok", [])
+      vars = vars()
 
       assert vars["RELEASE_COOKIE"] == "${{shop.RELEASE_COOKIE}}"
       assert vars["PORTHOLE_TOKENS"] == "me:" <> Porthole.Auth.hash("tok")
@@ -170,29 +181,28 @@ defmodule Porthole.RailwayTest do
     end
 
     test "leave a cookie read from the release out (it is set from stdin)" do
-      release = %{@release | cookie: @cookie}
-      vars = Up.sidecar_variables("shop", release, "shop.railway.internal", false, "me", "t", [])
+      vars = vars(%{fixed_cookie?: false, release: %{@release | cookie: @cookie}})
 
       refute Map.has_key?(vars, "RELEASE_COOKIE")
       refute Enum.any?(Map.values(vars), &(&1 =~ @cookie))
     end
 
     test "use the app's address family" do
-      assert Up.sidecar_variables("shop", @release, "d", true, "me", "t", [])["ERL_AFLAGS"] =~
-               "inet6_tcp"
+      assert vars()["ERL_AFLAGS"] =~ "inet6_tcp"
+      assert vars(%{release: %{@release | inet6: false}})["ERL_AFLAGS"] == ""
+    end
 
-      ipv4 = %{@release | inet6: false}
-      assert Up.sidecar_variables("shop", ipv4, "d", true, "me", "t", [])["ERL_AFLAGS"] == ""
+    test "name the sidecar's Dockerfile only with --build" do
+      refute Map.has_key?(vars(), "RAILWAY_DOCKERFILE_PATH")
+      assert vars(%{build?: true})["RAILWAY_DOCKERFILE_PATH"] == "sidecar/Dockerfile"
     end
 
     test "turn tracing on only with --trace, and shapes only with --trace-shapes" do
-      vars = &Up.sidecar_variables("shop", @release, "d", true, "me", "t", &1)
-
-      assert vars.([])["PORTHOLE_TRACE"] == "false"
-      assert vars.(trace: true)["PORTHOLE_TRACE"] == "true"
-      assert vars.(trace: true)["PORTHOLE_TRACE_SHAPES"] == "false"
-      assert vars.(trace_shapes: true)["PORTHOLE_TRACE"] == "true"
-      assert vars.(trace_shapes: true)["PORTHOLE_TRACE_SHAPES"] == "true"
+      assert vars()["PORTHOLE_TRACE"] == "false"
+      assert vars(%{}, trace: true)["PORTHOLE_TRACE"] == "true"
+      assert vars(%{}, trace: true)["PORTHOLE_TRACE_SHAPES"] == "false"
+      assert vars(%{}, trace_shapes: true)["PORTHOLE_TRACE"] == "true"
+      assert vars(%{}, trace_shapes: true)["PORTHOLE_TRACE_SHAPES"] == "true"
     end
   end
 
