@@ -29,9 +29,10 @@ There are two ways. Neither adds a dependency to your app.
 
 - **An Elixir release on OTP 27+,** with nothing from Porthole.
 - **Long names on Railway's private network.** `mix release` starts with
-  short names by default, which the sidecar cannot join. Unless your app
-  already clusters, set this in `rel/env.sh.eex` (`mix release.init`
-  creates it) and redeploy once:
+  short names by default, which the sidecar cannot join (Erlang never
+  connects long and short names). Unless your app already clusters, set
+  this in `rel/env.sh.eex` and redeploy once. `mix release.init` creates the
+  file; `mix phx.gen.release` does not:
 
   ```sh
   export RELEASE_DISTRIBUTION=name
@@ -146,7 +147,8 @@ name.
        --variables 'RELEASE_COOKIE=${{my-app.RELEASE_COOKIE}}' \
        --variables 'DNS_CLUSTER_QUERY=my-app.railway.internal' \
        --variables 'ERL_AFLAGS=-proto_dist inet6_tcp' \
-       --variables 'PORTHOLE_TOKENS=ana:fd07d5…,ci:60303a…'
+       --variables 'PORTHOLE_TOKENS=ana:fd07d5…,ci:60303a…' \
+       --variables 'PORTHOLE_BIND=127.0.0.1'
    ```
 
    | Variable | Why |
@@ -155,6 +157,7 @@ name.
    | `DNS_CLUSTER_QUERY` | How the sidecar finds your app's replicas: your app's `RAILWAY_PRIVATE_DOMAIN`, or the name it clusters with |
    | `ERL_AFLAGS` | Distribution over IPv6, as your app's. Leave it out when your app uses IPv4 |
    | `PORTHOLE_TOKENS` | The fingerprints of the tokens allowed in (only hashes) |
+   | `PORTHOLE_BIND` | Listen on the container's loopback only, where the SSH tunnel arrives: other services in the project cannot reach the sidecar |
 
    `PORTHOLE_TRACE=true` lets agents trace; see
    [the sidecar's settings](team-setup.md#production) for the others. Do not
@@ -194,7 +197,7 @@ name.
 | Give or remove someone's access | Set `PORTHOLE_TOKENS` with all the entries that should remain (`railway variable set`; it redeploys the sidecar) |
 | Remove Porthole | `railway service delete --service my-app-porthole`: nothing was installed in the app |
 | Deploy or scale the app | Nothing: the sidecar finds new replicas within seconds |
-| Upgrade Porthole | `railway redeploy --service my-app-porthole` pulls the latest image |
+| Upgrade Porthole | `railway redeploy --from-source --service my-app-porthole` pulls the latest image (a plain `redeploy` runs the same image again) |
 | Rotate the cookie | Change your app's `RELEASE_COOKIE` and redeploy both services |
 | Review what agents looked at | `railway logs --service my-app-porthole`, `porthole.audit` lines |
 

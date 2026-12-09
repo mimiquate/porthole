@@ -192,6 +192,10 @@ defmodule Porthole.RailwayTest do
       assert vars(%{release: %{@release | inet6: false}})["ERL_AFLAGS"] == ""
     end
 
+    test "listen on the container's loopback only, where the tunnel arrives" do
+      assert vars()["PORTHOLE_BIND"] == "127.0.0.1"
+    end
+
     test "name the sidecar's Dockerfile only with --build" do
       refute Map.has_key?(vars(), "RAILWAY_DOCKERFILE_PATH")
       assert vars(%{build?: true})["RAILWAY_DOCKERFILE_PATH"] == "sidecar/Dockerfile"
@@ -314,6 +318,13 @@ defmodule Porthole.RailwayTest do
     assert_raise Mix.Error, ~r/built from source.*--build/s, fn -> Up.run(["shop"]) end
     refute calls.() =~ "variable set"
     refute calls.() =~ "redeploy"
+  end
+
+  test "redeploys from the source, so an image on :latest is pulled again",
+       %{answer: answer, calls: calls} do
+    answer.("redeploy---service", "Redeploying")
+    capture_io(fn -> Porthole.Railway.redeploy("shop-porthole") end)
+    assert calls.() =~ "redeploy --service shop-porthole --from-source --yes"
   end
 
   test "a deployment Railway skipped is finished", %{answer: answer} do

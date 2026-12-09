@@ -287,13 +287,15 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
   defp check_release!(app, _release) do
     Mix.raise("""
     #{app} does not run with long names (RELEASE_DISTRIBUTION=name), so the
-    sidecar cannot join it. Set, in its rel/env.sh.eex:
+    sidecar cannot join it. Set, in its rel/env.sh.eex (`mix release.init`
+    creates it, if your app has none):
 
         export RELEASE_DISTRIBUTION=name
         export RELEASE_NODE="#{app}@$(hostname -i | awk '{print $1}')"
         export ERL_AFLAGS="-proto_dist inet6_tcp"
 
     (the first address is IPv6 on Railway's private network), and redeploy it.
+    See "What your app needs" in the Railway guide (guides/deploy-railway.md).
     """)
   end
 
@@ -310,6 +312,9 @@ defmodule Mix.Tasks.Porthole.Railway.Up do
       "PORTHOLE_TOKENS" => "#{settings.client}:#{Porthole.Auth.hash(settings.token)}",
       "DNS_CLUSTER_QUERY" => settings.dns,
       Trial.trial_marker() => "true",
+      # The tunnel arrives on the container's loopback: other services in the
+      # project have no reason to reach the sidecar.
+      "PORTHOLE_BIND" => "127.0.0.1",
       # Distribution over the same address family as the app's nodes.
       "ERL_AFLAGS" => if(settings.release.inet6, do: "-proto_dist inet6_tcp", else: ""),
       "PORTHOLE_TRACE" => to_string(trace?),

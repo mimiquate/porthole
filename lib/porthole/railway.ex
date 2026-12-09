@@ -206,10 +206,19 @@ defmodule Porthole.Railway do
     end
   end
 
-  @doc "Redeploys the service, to pick up changed variables."
+  @doc """
+  Redeploys the service from its source, to pick up changed variables. A
+  plain redeploy would run the existing deployment again: with
+  `--from-source`, an image is pulled again, so a sidecar on `:latest` is
+  upgraded.
+  """
   @spec redeploy(String.t()) :: :ok
-  def redeploy(service),
-    do: run!(["redeploy", "--service", service, "--yes"], "could not redeploy #{service}")
+  def redeploy(service) do
+    run!(
+      ["redeploy", "--service", service, "--from-source", "--yes"],
+      "could not redeploy #{service}"
+    )
+  end
 
   @doc "Deletes the service."
   @spec delete(String.t()) :: :ok

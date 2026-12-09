@@ -20,7 +20,7 @@ defmodule Porthole.Trial do
   # setpriv or su, which only need CAP_SETUID and CAP_SETGID. Redirections
   # come after 2>/dev/null, so that a failed open is silent too.
   @inspect_script ~S"""
-  keys='RELEASE_DISTRIBUTION|RELEASE_NODE|ERL_AFLAGS|DNS_CLUSTER_QUERY'
+  keys='RELEASE_DISTRIBUTION|RELEASE_NODE|ERL_AFLAGS|ERL_FLAGS|ERL_ZFLAGS|ELIXIR_ERL_OPTIONS|DNS_CLUSTER_QUERY'
   [ "$1" = nocookie ] || keys="RELEASE_COOKIE|$keys"
   read_env() {
     tr '\0' '\n' 2>/dev/null < "$1/environ" && return
@@ -95,9 +95,32 @@ defmodule Porthole.Trial do
       cookie: vars["RELEASE_COOKIE"],
       distribution: vars["RELEASE_DISTRIBUTION"],
       node: vars["RELEASE_NODE"],
-      inet6: String.contains?(vars["ERL_AFLAGS"] || "", "inet6_tcp"),
+      inet6: inet6?(vars),
       dns: vars["DNS_CLUSTER_QUERY"]
     }
+  end
+
+  # Whether the release distributes over IPv6: `-proto_dist inet6_tcp` in
+  # any of the variables the VM reads flags from, or a node name whose host is
+  # an IPv6 address (which also covers the flag set in vm.args).
+  defp inet6?(vars) do
+    flags =
+      Enum.map_join(
+        ~w(ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ELIXIR_ERL_OPTIONS),
+        " ",
+        &(vars[&1] || "")
+      )
+
+    String.contains?(flags, "inet6_tcp") or ipv6_host?(vars["RELEASE_NODE"])
+  end
+
+  defp ipv6_host?(nil), do: false
+
+  defp ipv6_host?(node) do
+    case String.split(node, "@", parts: 2) do
+      [_name, host] -> String.contains?(host, ":")
+      _short_name -> false
+    end
   end
 
   @doc """
