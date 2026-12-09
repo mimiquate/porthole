@@ -70,6 +70,25 @@ defmodule Porthole.QueryTest do
     assert gc_delta > 0
   end
 
+  test "sockets count the bytes they receive, not only those they send" do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listener)
+    {:ok, client} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+    {:ok, server} = :gen_tcp.accept(listener)
+    :ok = :gen_tcp.send(client, :binary.copy("x", 10_000))
+    {:ok, _data} = :gen_tcp.recv(server, 10_000)
+
+    on_exit(fn -> Enum.each([client, server, listener], &:gen_tcp.close/1) end)
+
+    # erlang:port_info/2 reports input 0 for this socket: the counts come from
+    # inet:getstat.
+    [[input, output]] =
+      Porthole.query!("SELECT input, output FROM ports WHERE port = '#{inspect(server)}'").rows
+
+    assert input == 10_000
+    assert output == 0
+  end
+
   test "system shows atoms, ETS tables and persistent terms growing over a window" do
     grow =
       spawn(fn ->

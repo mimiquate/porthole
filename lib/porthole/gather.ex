@@ -330,13 +330,19 @@ defmodule Porthole.Gather do
           info != :undefined,
           {:memory, memory} <- [:erlang.port_info(port, :memory)],
           {:queue_size, queue_size} <- [:erlang.port_info(port, :queue_size)] do
-        addresses =
+        # A socket's byte counts come from inet:getstat: port_info's input
+        # does not count what a socket receives.
+        socket =
           case :lists.member(:proplists.get_value(:name, info), sockets) do
-            true -> {:inet.sockname(port), :inet.peername(port)}
-            false -> :none
+            true ->
+              {:inet.sockname(port), :inet.peername(port),
+               :inet.getstat(port, [:recv_oct, :send_oct])}
+
+            false ->
+              :none
           end
 
-        {port, info, memory, queue_size, addresses}
+        {port, info, memory, queue_size, socket}
       end
 
     %{rows: rows, truncated: :erlang.length(all) > max}
