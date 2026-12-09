@@ -50,8 +50,8 @@ defmodule Porthole.Query do
     * `:client` - who is asking (e.g. a token id). Identified clients are
       subject to the policy's `:queries_per_minute`; every query is subject
       to `:max_concurrent`. See `Porthole.Limiter`.
-    * `:max_result_rows`, `:max_rows`, `:timeout_ms` - narrow the policy for
-      this request.
+    * `:max_result_rows`, `:max_result_bytes`, `:max_rows`, `:timeout_ms` -
+      narrow the policy for this request.
     * `:all_supervisors` - find supervisors by scanning every process,
       instead of walking the applications' supervision trees. Also finds
       supervisors outside those trees, at a cost proportional to the number
@@ -79,7 +79,9 @@ defmodule Porthole.Query do
       Policy.environment()
       |> Policy.intersect(opts[:policy] || Policy.new())
       |> Policy.intersect(
-        Policy.new(Keyword.take(opts, [:max_rows, :max_result_rows, :timeout_ms]))
+        Policy.new(
+          Keyword.take(opts, [:max_rows, :max_result_rows, :max_result_bytes, :timeout_ms])
+        )
       )
 
     window = opts[:window_ms]
@@ -236,10 +238,18 @@ defmodule Porthole.Query do
 
       with {:ok, columns, rows, more?} <- execute(conn, sql, window, policy) do
         {rows, shortened} = shorten_cells(rows)
+        {rows, over_bytes?} = within_bytes(rows, policy.max_result_bytes)
 
         notes =
           List.flatten([
             if(more?, do: "only the first #{policy.max_result_rows} rows are returned", else: []),
+            if(over_bytes?,
+              do:
+                "only the first #{length(rows)} rows are returned: the result is limited to " <>
+                  "#{policy.max_result_bytes} bytes (max_result_bytes); select fewer columns " <>
+                  "or rows (WHERE, GROUP BY, LIMIT)",
+              else: []
+            ),
             if(listed != [],
               do:
                 "the schema lists every table, but only the tables a query names are " <>
@@ -559,6 +569,20 @@ defmodule Porthole.Query do
   defp sql_value(true), do: 1
   defp sql_value(false), do: 0
   defp sql_value(value), do: value
+
+  # The rows that fit in `max` bytes, as they are sent (JSON arrays), and
+  # whether any was left out.
+  defp within_bytes(rows, :infinity), do: {rows, false}
+
+  defp within_bytes(rows, max) do
+    {kept, _bytes} =
+      Enum.reduce_while(rows, {[], 0}, fn row, {kept, bytes} ->
+        bytes = bytes + byte_size(JSON.encode!(row)) + 1
+        if bytes > max, do: {:halt, {kept, bytes}}, else: {:cont, {[row | kept], bytes}}
+      end)
+
+    {Enum.reverse(kept), length(kept) < length(rows)}
+  end
 
   defp shorten_cells(rows) do
     Enum.map_reduce(rows, 0, fn row, count ->

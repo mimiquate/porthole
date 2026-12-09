@@ -35,6 +35,8 @@ defmodule Porthole.Policy do
     node and table gets an equal share; rows beyond a share are not loaded,
     and the result says so.
   * `:max_result_rows` - rows returned.
+  * `:max_result_bytes` - bytes returned (the rows as JSON): rows past it are
+    left out, so that one result does not fill an agent's context.
   * `:max_window_ms` - longest sampling window.
   * `:timeout_ms` - budget for collecting and for running the SQL.
   * `:queries_per_minute` - queries a client may run per minute (applies to
@@ -67,6 +69,7 @@ defmodule Porthole.Policy do
           max_rows: limit(),
           max_bytes: limit(),
           max_result_rows: limit(),
+          max_result_bytes: limit(),
           max_window_ms: limit(),
           timeout_ms: limit(),
           queries_per_minute: limit(),
@@ -82,6 +85,7 @@ defmodule Porthole.Policy do
             max_rows: 50_000,
             max_bytes: 50_000_000,
             max_result_rows: 500,
+            max_result_bytes: 32_000,
             max_window_ms: 60_000,
             timeout_ms: 10_000,
             queries_per_minute: 60,
@@ -95,6 +99,7 @@ defmodule Porthole.Policy do
     :max_rows,
     :max_bytes,
     :max_result_rows,
+    :max_result_bytes,
     :max_window_ms,
     :timeout_ms,
     :queries_per_minute,

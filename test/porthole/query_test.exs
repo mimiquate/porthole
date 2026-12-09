@@ -239,6 +239,24 @@ defmodule Porthole.QueryTest do
     assert {:error, %Error{reason: :bad_request}} = Porthole.query("SELECT 1", window_ms: 0)
   end
 
+  test "a result is limited in bytes, not only in rows" do
+    # 300 rows of ~100 bytes: within max_result_rows, but over 5,000 bytes.
+    sql = """
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+    SELECT i, printf('%.100c', 'x') FROM n
+    """
+
+    result = Porthole.query!(sql, max_result_bytes: 5_000)
+
+    assert length(result.rows) in 40..50
+    assert byte_size(JSON.encode!(result.rows)) <= 5_000
+    assert result.truncated
+    assert Enum.any?(result.notes, &(&1 =~ "limited to 5000 bytes (max_result_bytes)"))
+
+    # The default leaves room for ordinary results.
+    refute Porthole.query!("SELECT * FROM system").truncated
+  end
+
   test "every cut is flagged with a note" do
     result = Porthole.query!("SELECT pid FROM processes", max_result_rows: 3)
     assert length(result.rows) == 3
