@@ -172,8 +172,11 @@ defmodule Porthole.QueryTest do
     # Traces calls to the function that walks the processes, made by this
     # test's processes and the ones they spawn (the query and its workers),
     # so other tests' queries do not count.
+    # A trace pattern only matches loaded code: run alone, nothing else has
+    # loaded Porthole.Gather yet.
+    Code.ensure_loaded!(Porthole.Gather)
     :erlang.trace(self(), true, [:call, :set_on_spawn])
-    :erlang.trace_pattern({Porthole.Gather, :processes, 2}, true, [:local])
+    1 = :erlang.trace_pattern({Porthole.Gather, :processes, 2}, true, [:local])
 
     on_exit(fn -> :erlang.trace_pattern({Porthole.Gather, :processes, 2}, false, [:local]) end)
 
