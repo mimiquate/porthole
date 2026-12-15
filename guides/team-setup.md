@@ -562,6 +562,11 @@ a sample, with a note; with arguments of several megabytes, called often, the
 backstop may stop it first, and the agent gets an error saying so. Pick a
 function that handles the payload rather than the whole state.
 
+A shape shows a function as `function`, without what it captures: data kept
+alive inside a closure does not change a shape, so growth hidden there shows
+up in memory (`ets_tables.memory`, `processes.memory`), not in shapes (see
+[a case study](../case-studies/2026-12-subscription-context-leak.md)).
+
 #### How a trace is bounded
 
 A trace runs in its own OTP trace session (OTP 27+), next to any tracing your

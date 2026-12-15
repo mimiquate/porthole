@@ -18,7 +18,10 @@ whole mailbox and a whole ETS table, ran application code and enabled
 tracing on a live process. [Two later Porthole runs](evals/2026-10-shop-blind.md)
 found 7/9 and 8/9, with no wrong claims and nothing changed: the problems
 they missed were ones they never looked at. These are single runs, so
-indicative rather than conclusive.
+indicative rather than conclusive. On a real application, an agent with
+Porthole [found and explained an exponential memory
+leak](case-studies/2026-12-subscription-context-leak.md) on the running app,
+and confirmed its fix.
 
 ## Try it on your production app
 

@@ -207,7 +207,15 @@ name.
   --docker` sets up) work: on hosts where `railway ssh` gives a root that
   cannot read other users' processes, `up` reads the release's settings as
   its own user.
-
+- **Deploying an app whose cookie is generated at build time** gives it a new
+  cookie, and the sidecar loses its nodes until you run `up` again (with the
+  same options, such as `--trace-shapes`). Setting `RELEASE_COOKIE` as a
+  variable of the app avoids it: the cookie then stays the same across
+  deploys.
+- **After the sidecar is redeployed** (by `up`, or after a change to its
+  variables), an SSH tunnel opened before still connects to the previous
+  container, without an error: queries fail or hang. Close the tunnel and
+  open it again.
 - **Replicas:** set them in the service's settings (Scale), in one region.
   Multi-region replicas need Railway's Pro plan; deploys asking for them on
   other plans fail without an error message.
