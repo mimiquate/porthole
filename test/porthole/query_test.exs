@@ -119,7 +119,10 @@ defmodule Porthole.QueryTest do
         window_ms: 200
       ).rows
 
-    assert {atoms >= 1, tables >= 1, terms, term_bytes >= 1_000} == {true, true, 1, true},
+    # VM-wide counts: tests running at the same time can add their own, so
+    # these are lower bounds.
+    assert {atoms >= 1, tables >= 1, terms >= 1, term_bytes >= 1_000} ==
+             {true, true, true, true},
            inspect({atoms, tables, terms, term_bytes})
   end
 
