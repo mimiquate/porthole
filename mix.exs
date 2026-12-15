@@ -80,9 +80,16 @@ defmodule Porthole.MixProject do
         "evals/2026-09-shop-docker-multinode.md": [
           title: "Eval: two nodes, Docker sidecar (2026-09)"
         ],
-        "evals/2026-10-shop-blind.md": [title: "Eval: shop, blind, runs 2 and 3 (2026-10)"]
+        "evals/2026-10-shop-blind.md": [title: "Eval: shop, blind, runs 2 and 3 (2026-10)"],
+        "case-studies/2026-12-subscription-context-leak.md": [
+          title: "Case study: a subscription context that doubled (2026-12)"
+        ]
       ],
-      groups_for_extras: [Guides: ~r/guides\//, Evals: ~r/evals\//],
+      groups_for_extras: [
+        Guides: ~r/guides\//,
+        Evals: ~r/evals\//,
+        "Case studies": ~r/case-studies\//
+      ],
       # The demo is compiled in dev (for --demo) but is not part of the package.
       filter_modules: fn module, _meta ->
         not (inspect(module) =~ ~r/^(Porthole\.Demo|Shop)(\.|$)/)
