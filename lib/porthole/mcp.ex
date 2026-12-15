@@ -221,6 +221,8 @@ defmodule Porthole.MCP do
     """
     Read-only SQL (SQLite) over the live Erlang/Elixir system. Tables are collected fresh for every \
     query; this is not an atomic snapshot. Every table has a `node` column: join on it as well as on pids. \
+    Pids are reused after a node restarts: before relying on pids or counts from an earlier query, \
+    check that `system.uptime_ms` has kept growing. \
     Booleans are 0/1, memory is in bytes. Results are capped: if `truncated` is true, read `notes`. \
     If `errors` is not empty, rows from those nodes are missing from the result.
 

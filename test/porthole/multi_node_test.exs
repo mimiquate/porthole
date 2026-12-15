@@ -86,6 +86,36 @@ defmodule Porthole.MultiNodeTest do
     assert result.errors == []
   end
 
+  test "sockets on a node without Porthole report the bytes they received", %{bare: bare} do
+    # A socket pair on the node, with 10 KB received on one end.
+    {port, _binding} =
+      :erpc.call(bare, Code, :eval_string, [
+        """
+        {:ok, l} = :gen_tcp.listen(0, [:binary, active: false])
+        {:ok, p} = :inet.port(l)
+        parent = self()
+
+        spawn(fn ->
+          {:ok, c} = :gen_tcp.connect(~c"127.0.0.1", p, [:binary, active: false])
+          {:ok, s} = :gen_tcp.accept(l)
+          :ok = :gen_tcp.send(c, :binary.copy("x", 10_000))
+          {:ok, _} = :gen_tcp.recv(s, 10_000)
+          send(parent, {:port, inspect(s)})
+          Process.sleep(:infinity)
+        end)
+
+        receive do
+          {:port, port} -> port
+        end
+        """
+      ])
+
+    result =
+      Porthole.query!("SELECT input FROM ports WHERE port = '#{port}'", nodes: [bare])
+
+    assert result.rows == [[10_000]]
+  end
+
   test "a node without Elixir is reported; the others answer", %{bare: bare, otp_only: otp_only} do
     result = Porthole.query!("SELECT DISTINCT node FROM processes", nodes: [bare, otp_only])
 

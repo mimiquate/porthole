@@ -50,8 +50,8 @@ defmodule Porthole.Query do
     * `:client` - who is asking (e.g. a token id). Identified clients are
       subject to the policy's `:queries_per_minute`; every query is subject
       to `:max_concurrent`. See `Porthole.Limiter`.
-    * `:max_result_rows`, `:max_rows`, `:timeout_ms` - narrow the policy for
-      this request.
+    * `:max_result_rows`, `:max_result_bytes`, `:max_rows`, `:timeout_ms` -
+      narrow the policy for this request.
     * `:all_supervisors` - find supervisors by scanning every process,
       instead of walking the applications' supervision trees. Also finds
       supervisors outside those trees, at a cost proportional to the number
@@ -79,7 +79,9 @@ defmodule Porthole.Query do
       Policy.environment()
       |> Policy.intersect(opts[:policy] || Policy.new())
       |> Policy.intersect(
-        Policy.new(Keyword.take(opts, [:max_rows, :max_result_rows, :timeout_ms]))
+        Policy.new(
+          Keyword.take(opts, [:max_rows, :max_result_rows, :max_result_bytes, :timeout_ms])
+        )
       )
 
     window = opts[:window_ms]
@@ -110,10 +112,23 @@ defmodule Porthole.Query do
     # are created empty.
     listed = if sql =~ ~r/\bsqlite_(master|schema)\b/i, do: Table.all() -- tables, else: []
 
+    # A window only adds _delta columns (and runs a trace): a query that
+    # selects none of them, not even through *, runs on one snapshot instead
+    # of waiting for nothing.
+    {window, info} =
+      if window && trace == nil && not (sql =~ ~r/_delta\b/i or sql =~ "*"),
+        do:
+          {nil,
+           [
+             "window_ms was not used: the query selects no _delta column, so it ran " <>
+               "on one snapshot, without waiting"
+           ]},
+        else: {window, []}
+
     # Invalid SQL and writes fail before any node is touched.
     with :ok <- check_trace_tables(tables, trace),
          :ok <- validate(sql, tables ++ listed, window) do
-      load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace})
+      load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace, info})
     end
   end
 
@@ -226,7 +241,7 @@ defmodule Porthole.Query do
     end
   end
 
-  defp load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace}) do
+  defp load_and_run(sql, tables, listed, nodes, window, policy, {all_supervisors, trace, info}) do
     {:ok, conn} = Sqlite3.open(":memory:")
     :ok = Sqlite3.execute(conn, "PRAGMA hard_heap_limit = #{sqlite_heap_limit()}")
 
@@ -236,10 +251,19 @@ defmodule Porthole.Query do
 
       with {:ok, columns, rows, more?} <- execute(conn, sql, window, policy) do
         {rows, shortened} = shorten_cells(rows)
+        {rows, over_bytes?} = within_bytes(rows, policy.max_result_bytes)
 
         notes =
           List.flatten([
+            info,
             if(more?, do: "only the first #{policy.max_result_rows} rows are returned", else: []),
+            if(over_bytes?,
+              do:
+                "only the first #{length(rows)} rows are returned: the result is limited to " <>
+                  "#{policy.max_result_bytes} bytes (max_result_bytes); select fewer columns " <>
+                  "or rows (WHERE, GROUP BY, LIMIT)",
+              else: []
+            ),
             if(listed != [],
               do:
                 "the schema lists every table, but only the tables a query names are " <>
@@ -256,7 +280,8 @@ defmodule Porthole.Query do
 
         # Notes that only inform (a trace found nothing to trace on a node)
         # do not make the result truncated.
-        informative = Enum.count(cuts, &match?({_name, _node, {:note, :info, _}}, &1))
+        informative =
+          length(info) + Enum.count(cuts, &match?({_name, _node, {:note, :info, _}}, &1))
 
         {:ok,
          %Result{
@@ -559,6 +584,20 @@ defmodule Porthole.Query do
   defp sql_value(true), do: 1
   defp sql_value(false), do: 0
   defp sql_value(value), do: value
+
+  # The rows that fit in `max` bytes, as they are sent (JSON arrays), and
+  # whether any was left out.
+  defp within_bytes(rows, :infinity), do: {rows, false}
+
+  defp within_bytes(rows, max) do
+    {kept, _bytes} =
+      Enum.reduce_while(rows, {[], 0}, fn row, {kept, bytes} ->
+        bytes = bytes + byte_size(JSON.encode!(row)) + 1
+        if bytes > max, do: {:halt, {kept, bytes}}, else: {:cont, {[row | kept], bytes}}
+      end)
+
+    {Enum.reverse(kept), length(kept) < length(rows)}
+  end
 
   defp shorten_cells(rows) do
     Enum.map_reduce(rows, 0, fn row, count ->

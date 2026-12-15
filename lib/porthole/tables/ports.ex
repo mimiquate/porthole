@@ -35,8 +35,8 @@ defmodule Porthole.Tables.Ports do
       {:local_address, :text, "ip:port for sockets."},
       {:remote_address, :text, "ip:port of the peer for connected sockets."},
       {:os_pid, :integer, "OS pid for spawned executables."},
-      {:input, :integer, "Bytes read."},
-      {:output, :integer, "Bytes written."},
+      {:input, :integer, "Bytes read (received, for sockets)."},
+      {:output, :integer, "Bytes written (sent, for sockets)."},
       {:queue_size, :integer, "Bytes queued in the driver, waiting to be written."},
       {:memory, :integer, "Bytes."}
     ]
@@ -48,11 +48,12 @@ defmodule Porthole.Tables.Ports do
   @impl true
   def shape(%{rows: rows, truncated: truncated}) do
     rows =
-      for {port, info, memory, queue_size, addresses} <- rows do
-        {local_address, remote_address} =
-          case addresses do
-            {sockname, peername} -> {address(sockname), address(peername)}
-            :none -> {nil, nil}
+      for {port, info, memory, queue_size, socket} <- rows do
+        {local_address, remote_address, stats} =
+          case socket do
+            {sockname, peername, {:ok, stats}} -> {address(sockname), address(peername), stats}
+            {sockname, peername, _error} -> {address(sockname), address(peername), []}
+            :none -> {nil, nil, []}
           end
 
         %{
@@ -62,8 +63,8 @@ defmodule Porthole.Tables.Ports do
           local_address: local_address,
           remote_address: remote_address,
           os_pid: if(is_integer(info[:os_pid]), do: info[:os_pid]),
-          input: info[:input],
-          output: info[:output],
+          input: Keyword.get(stats, :recv_oct, info[:input]),
+          output: Keyword.get(stats, :send_oct, info[:output]),
           queue_size: queue_size,
           memory: memory
         }

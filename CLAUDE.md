@@ -420,7 +420,8 @@ looking, answers are exact "now", no state. History is out of scope.
   Never rely on the caller's timeout alone to bound work on a production node.
 - Hard caps (policy): rows collected per table per node (`max_rows`, on the node), bytes
   loaded per query (`max_bytes`, the querying node's memory budget: split evenly across
-  nodes and tables; decision 2026-10-05), rows returned,
+  nodes and tables; decision 2026-10-05), rows and bytes returned (`max_result_bytes`,
+  32 KB by default: a 55 KB supervision tree filled an agent's context, 2026-12-09),
   query/collection timeout, window length; cells are cut at 1 KB. Every cut sets `truncated`
   and adds a human-readable entry to `notes` saying which limit cut it.
 - Load limits (policy, enforced by `Porthole.Limiter`): `max_concurrent` queries on the

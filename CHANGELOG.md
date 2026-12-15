@@ -34,6 +34,22 @@ drops it by default; found on Railway): it reads them as the release's own
 user, with `setpriv` or `su`. When it still cannot, it says so, instead of
 "no running Elixir release found here".
 
+### Queries and agents
+
+From an agent's session on a real Phoenix app (OTP 28, 24 schedulers):
+
+- **Sockets count the bytes they receive.** `ports.input` read 0 on every
+  TCP socket: `erlang:port_info/2` does not count what a socket receives.
+  Sockets now report `inet:getstat/2`'s received and sent bytes.
+- **Results are limited in bytes too:** `max_result_bytes` (32 KB by
+  default) leaves out the rows past it, with a note, so that one result
+  does not fill an agent's context. Rows were already limited.
+- **A window no `_delta` column uses is skipped:** the query runs on one
+  snapshot, without waiting, and says so.
+- **Docs for agents:** `ets_tables.memory` counts per-scheduler locks that
+  `system.memory_ets` does not (a sum over tables can be twice the total),
+  and pids are reused after a node restarts (check `system.uptime_ms`).
+
 ## 0.2.0 - 2026-11-20
 
 ### Tracing

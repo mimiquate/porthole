@@ -70,6 +70,25 @@ defmodule Porthole.QueryTest do
     assert gc_delta > 0
   end
 
+  test "sockets count the bytes they receive, not only those they send" do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listener)
+    {:ok, client} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+    {:ok, server} = :gen_tcp.accept(listener)
+    :ok = :gen_tcp.send(client, :binary.copy("x", 10_000))
+    {:ok, _data} = :gen_tcp.recv(server, 10_000)
+
+    on_exit(fn -> Enum.each([client, server, listener], &:gen_tcp.close/1) end)
+
+    # erlang:port_info/2 reports input 0 for this socket: the counts come from
+    # inet:getstat.
+    [[input, output]] =
+      Porthole.query!("SELECT input, output FROM ports WHERE port = '#{inspect(server)}'").rows
+
+    assert input == 10_000
+    assert output == 0
+  end
+
   test "system shows atoms, ETS tables and persistent terms growing over a window" do
     grow =
       spawn(fn ->
@@ -100,7 +119,10 @@ defmodule Porthole.QueryTest do
         window_ms: 200
       ).rows
 
-    assert {atoms >= 1, tables >= 1, terms, term_bytes >= 1_000} == {true, true, 1, true},
+    # VM-wide counts: tests running at the same time can add their own, so
+    # these are lower bounds.
+    assert {atoms >= 1, tables >= 1, terms >= 1, term_bytes >= 1_000} ==
+             {true, true, true, true},
            inspect({atoms, tables, terms, term_bytes})
   end
 
@@ -153,8 +175,11 @@ defmodule Porthole.QueryTest do
     # Traces calls to the function that walks the processes, made by this
     # test's processes and the ones they spawn (the query and its workers),
     # so other tests' queries do not count.
+    # A trace pattern only matches loaded code: run alone, nothing else has
+    # loaded Porthole.Gather yet.
+    Code.ensure_loaded!(Porthole.Gather)
     :erlang.trace(self(), true, [:call, :set_on_spawn])
-    :erlang.trace_pattern({Porthole.Gather, :processes, 2}, true, [:local])
+    1 = :erlang.trace_pattern({Porthole.Gather, :processes, 2}, true, [:local])
 
     on_exit(fn -> :erlang.trace_pattern({Porthole.Gather, :processes, 2}, false, [:local]) end)
 
@@ -200,6 +225,19 @@ defmodule Porthole.QueryTest do
     assert result.window_ms == 50
   end
 
+  test "a window no _delta column uses is skipped, with a note" do
+    {time, result} =
+      :timer.tc(fn -> Porthole.query!("SELECT process_count FROM system", window_ms: 2_000) end)
+
+    assert time < 1_000_000
+    assert result.window_ms == nil
+    assert Enum.any?(result.notes, &(&1 =~ "window_ms was not used"))
+    refute result.truncated
+
+    # A query that may select _delta columns (through *) still waits.
+    assert Porthole.query!("SELECT * FROM system", window_ms: 50).window_ms == 50
+  end
+
   test "rows that did not exist at the start of the window get NULL deltas" do
     parent = self()
 
@@ -218,6 +256,24 @@ defmodule Porthole.QueryTest do
              Porthole.query("SELECT 1", window_ms: 10_000_000)
 
     assert {:error, %Error{reason: :bad_request}} = Porthole.query("SELECT 1", window_ms: 0)
+  end
+
+  test "a result is limited in bytes, not only in rows" do
+    # 300 rows of ~100 bytes: within max_result_rows, but over 5,000 bytes.
+    sql = """
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+    SELECT i, printf('%.100c', 'x') FROM n
+    """
+
+    result = Porthole.query!(sql, max_result_bytes: 5_000)
+
+    assert length(result.rows) in 40..50
+    assert byte_size(JSON.encode!(result.rows)) <= 5_000
+    assert result.truncated
+    assert Enum.any?(result.notes, &(&1 =~ "limited to 5000 bytes (max_result_bytes)"))
+
+    # The default leaves room for ordinary results.
+    refute Porthole.query!("SELECT * FROM system").truncated
   end
 
   test "every cut is flagged with a note" do

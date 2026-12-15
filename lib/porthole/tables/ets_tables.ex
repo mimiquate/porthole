@@ -29,7 +29,10 @@ defmodule Porthole.Tables.EtsTables do
       {:type, :text, "set | ordered_set | bag | duplicate_bag"},
       {:protection, :text, "public | protected | private"},
       {:size, :integer, "Number of objects."},
-      {:memory, :integer, "Bytes."}
+      {:memory, :integer,
+       "Bytes, as :ets.info reports: includes per-scheduler locks of write_concurrency " <>
+         "tables (~50 KB each, even empty, with many schedulers) that system.memory_ets " <>
+         "does not count, so a sum over tables can exceed it."}
     ]
   end
 

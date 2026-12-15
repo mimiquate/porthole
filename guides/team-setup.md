@@ -432,7 +432,8 @@ config :porthole, :policy,
   # What one query may collect and return.
   max_rows: 50_000,          # rows per table, per node
   max_bytes: 50_000_000,     # bytes loaded per query, split across nodes and tables
-  max_result_rows: 200,
+  max_result_rows: 500,
+  max_result_bytes: 32_000,  # bytes returned, so one result does not fill an agent's context
   max_window_ms: 30_000,
   timeout_ms: 10_000,        # collection deadline (enforced on each node) and SQL time
   # How much load agents may put on the cluster.
