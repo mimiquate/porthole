@@ -43,6 +43,23 @@ defmodule Porthole.TrialTest do
     end
   end
 
+  describe "parse_release/1 tells IPv6 distribution" do
+    defp inet6?(lines), do: Porthole.Trial.parse_release(Enum.join(lines, "\n")).inet6
+
+    test "from the flags in any variable the VM reads" do
+      assert inet6?(["ERL_AFLAGS=-proto_dist inet6_tcp"])
+      assert inet6?(["ELIXIR_ERL_OPTIONS=-proto_dist inet6_tcp"])
+      assert inet6?(["ERL_FLAGS=+S 2 -proto_dist inet6_tcp"])
+    end
+
+    test "from a node name with an IPv6 address, which also covers vm.args" do
+      assert inet6?(["RELEASE_NODE=shop@fd12:96d7:564:1:3000:1b4:9b91:5366"])
+      refute inet6?(["RELEASE_NODE=shop@10.0.0.1"])
+      refute inet6?(["RELEASE_NODE=shop"])
+      refute inet6?([])
+    end
+  end
+
   test "runs the function with the local port and closes the tunnel", %{tmp_dir: dir} do
     result =
       Trial.with_tunnel(tunnel(dir, 60), &["#{&1}"], fn port ->

@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Railway
+
+`mix porthole.railway.up my-app` and `mix porthole.railway.down my-app` try
+the sidecar on an app running on Railway, as `fly.up` and `k8s.up` do on
+Fly.io and Kubernetes: the sidecar is a service in the app's project, found
+over Railway's private network and reached through an SSH tunnel. When the
+app's cookie is a `RELEASE_COOKIE` variable, the sidecar references it
+(`${{my-app.RELEASE_COOKIE}}`) and the cookie is never read; otherwise it is
+read from the running release over `railway ssh`. See
+[Deploying the sidecar on Railway](guides/deploy-railway.md).
+
+The sidecar now names itself with an address of the family its distribution
+uses (`ERL_AFLAGS`): hosts with both, such as Railway's, list IPv6 first,
+which broke sidecars for apps distributed over IPv4.
+
+The sidecar listens on the container's loopback only (`PORTHOLE_BIND`),
+where the SSH tunnel arrives, so other services in the project cannot reach
+it. Running `up` again redeploys it from its source, so a sidecar on the
+published `:latest` image is upgraded.
+
+`up` (all platforms) tells that an app distributes over IPv6 from
+`-proto_dist inet6_tcp` in any of `ERL_AFLAGS`, `ERL_FLAGS`, `ERL_ZFLAGS`
+and `ELIXIR_ERL_OPTIONS`, or from a node name with an IPv6 address (which
+also covers the flag set in `vm.args`), not only from `ERL_AFLAGS`.
+
+`up` (all platforms) now reads the settings of a release that runs as
+another user, such as `nobody` in what `mix phx.gen.release --docker`
+generates, when the remote shell is a root without `CAP_SYS_PTRACE` (Docker
+drops it by default; found on Railway): it reads them as the release's own
+user, with `setpriv` or `su`. When it still cannot, it says so, instead of
+"no running Elixir release found here".
+
 ## 0.2.0 - 2026-11-20
 
 ### Tracing
