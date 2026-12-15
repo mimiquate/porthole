@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-15
 
 ### Railway
 
@@ -49,6 +49,15 @@ From an agent's session on a real Phoenix app (OTP 28, 24 schedulers):
 - **Docs for agents:** `ets_tables.memory` counts per-scheduler locks that
   `system.memory_ets` does not (a sum over tables can be twice the total),
   and pids are reused after a node restarts (check `system.uptime_ms`).
+
+### Docs
+
+- **A first case study:** [an exponential memory leak found and confirmed
+  fixed with Porthole](case-studies/2026-12-subscription-context-leak.md)
+  on a customer's app (anonymized), including what Porthole could not see.
+- The tracing guide says that a shape shows a function without what it
+  captures; the Railway guide covers cookies generated at build time and
+  a tunnel left pointing at a redeployed sidecar.
 
 ## 0.2.0 - 2026-11-20
 
