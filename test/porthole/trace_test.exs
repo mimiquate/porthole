@@ -413,6 +413,76 @@ defmodule Porthole.TraceTest do
       assert count > 3
       refute inspect(result) =~ "unexpected"
     end
+
+    test "names the exception inside an exit that also says which call it came from" do
+      # The caller of a server that crashes exits with
+      # {{exception, stacktrace}, {GenServer, :call, [...]}}.
+      # A Plug.Cowboy request that crashes exits with the same kind of reason,
+      # and Cowboy's request process wraps it once more with a stacktrace:
+      # {{{exception, stacktrace}, {plug, :call, [conn, opts]}}, []}.
+      children = [
+        Supervisor.child_spec({Task, &call_crasher/0}, id: :caller, restart: :permanent),
+        Supervisor.child_spec({Task, &exit_as_cowboy_request/0},
+          id: :request,
+          restart: :permanent
+        )
+      ]
+
+      start_supervised!(%{
+        id: :trace_test_wrapped,
+        start:
+          {Supervisor, :start_link,
+           [
+             children,
+             [strategy: :one_for_one, max_restarts: 1_000_000, name: :trace_test_wrapped]
+           ]},
+        type: :supervisor
+      })
+
+      {:ok, result} =
+        query(
+          "SELECT DISTINCT reason, location FROM trace_exits WHERE reason <> 'normal' ORDER BY 1",
+          trace: %{exits: "trace_test_wrapped"},
+          window_ms: 500
+        )
+
+      assert result.rows == [
+               ["ArgumentError", "Porthole.TraceTest.Crasher.handle_call/3"],
+               ["FunctionClauseError", "Porthole.TraceTest.Worker.parse/1"]
+             ],
+             inspect(result)
+
+      refute inspect(result) =~ "unexpected"
+    end
+  end
+
+  defmodule Crasher do
+    @moduledoc false
+    # Raises an ArgumentError in handle_call/3: the server exits with it, and
+    # so does its caller, with the call added to the reason.
+    use GenServer
+    def start(), do: GenServer.start(__MODULE__, nil)
+    @impl true
+    def init(nil), do: {:ok, nil}
+    @impl true
+    def handle_call(:crash, _from, _state), do: raise(ArgumentError, "unexpected")
+  end
+
+  defp call_crasher() do
+    Process.sleep(20)
+    {:ok, server} = Crasher.start()
+    GenServer.call(server, :crash)
+  end
+
+  # What Plug.Cowboy.Handler and cowboy_stream_h do, between them, when a
+  # plug raises.
+  defp exit_as_cowboy_request() do
+    Process.sleep(20)
+    apply(Worker, :parse, [:unexpected])
+  rescue
+    exception ->
+      call = {__MODULE__, :call, [%{conn: "unexpected"}, []]}
+      :erlang.raise(:exit, {{{exception, __STACKTRACE__}, call}, []}, [])
   end
 
   defmodule Parser do

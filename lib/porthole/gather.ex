@@ -449,14 +449,41 @@ defmodule Porthole.Gather do
     end
 
     class = fn
-      reason when reason in [:normal, :shutdown, :killed] -> {reason, nil}
-      {:shutdown, _} -> {:shutdown, nil}
-      {%{__exception__: true, __struct__: struct}, stack} -> {struct, location.(stack)}
-      {reason, stack} when is_atom(reason) and is_list(stack) -> {reason, location.(stack)}
-      {{reason, _}, stack} when is_atom(reason) and is_list(stack) -> {reason, location.(stack)}
-      reason when is_atom(reason) -> {reason, nil}
-      reason when tuple_size(reason) > 0 and is_atom(elem(reason, 0)) -> {elem(reason, 0), nil}
-      _other -> {:other, nil}
+      _class, reason when reason in [:normal, :shutdown, :killed] ->
+        {reason, nil}
+
+      _class, {:shutdown, _} ->
+        {:shutdown, nil}
+
+      _class, {%{__exception__: true, __struct__: struct}, stack} ->
+        {struct, location.(stack)}
+
+      _class, {reason, stack} when is_atom(reason) and is_list(stack) ->
+        {reason, location.(stack)}
+
+      _class, {{reason, _}, stack} when is_atom(reason) and is_list(stack) ->
+        {reason, location.(stack)}
+
+      # A reason that also says which call it came from, {reason, {mod, fun,
+      # args}}: the caller of a server that crashed (GenServer.call,
+      # Task.await), a Plug.Cowboy request. The class is the reason inside.
+      class, {reason, {module, function, args}}
+      when is_tuple(reason) and is_atom(module) and is_atom(function) and is_list(args) ->
+        class.(class, reason)
+
+      # The same, wrapped once more with a stacktrace (Cowboy's request
+      # process does it to every exit).
+      class, {reason, stack} when is_tuple(reason) and is_list(stack) ->
+        class.(class, reason)
+
+      _class, reason when is_atom(reason) ->
+        {reason, nil}
+
+      _class, reason when tuple_size(reason) > 0 and is_atom(elem(reason, 0)) ->
+        {elem(reason, 0), nil}
+
+      _class, _other ->
+        {:other, nil}
     end
 
     # Who a process is, asked while it is alive (a row's pid may be gone by
@@ -850,7 +877,7 @@ defmodule Porthole.Gather do
               {nil, :maps.put(child, {name, call, by}, known)}
 
             {:trace_ts, pid, :exit, reason, ts}, known ->
-              {reason_class, where} = class.(reason)
+              {reason_class, where} = class.(class, reason)
               id = :maps.get(pid, known, {nil, nil, nil})
               {{pid, reason_class, where, at.(ts), id}, known}
 

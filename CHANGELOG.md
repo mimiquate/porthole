@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Tracing
+
+- **`trace_exits` names the exception of a crashed request.** An exit
+  reason that also says which call it came from, `{reason, {mod, fun,
+  args}}`, was reported as `other`, with no location: the caller of a
+  server that crashed (`GenServer.call`, `Task.await`), and every request
+  that raises under Plug.Cowboy, whose request process wraps the reason
+  once more with a stacktrace. The class and location now come from the
+  reason inside (`Plug.Conn.NotSentError`, `Plug.Cowboy.Handler.maybe_send/2`).
+  Found on a real Phoenix app, where two crashed requests read `other`.
+
 ## 0.3.0 - 2026-12-15
 
 ### Railway
